@@ -1,0 +1,3 @@
+# Reusable implementation prompt
+
+Implement ticket <TICKET-ID> only. Read AGENTS.md, the frozen specs and ADRs, tickets/STATUS.md and tickets/<TICKET-ID>.md. Inspect existing changes and dependency evidence. If prerequisites are not accepted, report the blocker. Produce a short plan, implement the smallest complete change, test failure paths and regressions, document exact evidence and update the ticket status for human review. No architecture changes, paid provisioning, public publication, broad backfill or destructive git operations without explicit approval. Do not start the next ticket. If a test cannot run, mark NOT RUN and explain why; never claim success based on scaffolding.

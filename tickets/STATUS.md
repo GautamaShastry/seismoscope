@@ -1,0 +1,25 @@
+# Ticket status
+
+Human acceptance is required before starting dependent work. Initial prototype is not v1-compliant.
+
+| Ticket | Title | Status | Evidence |
+|---|---|---|---|
+| ING-001 | USGS client and configuration | ACCEPTED (user "go", 2026-11-29; no independent review recorded) | `tickets/evidence/ING-001.md`: 46 mock tests pass; 2 live tests pass; finding: GeoJSON empty result is 200, not 204 |
+| ING-002 | Adaptive temporal partitioning | READY FOR REVIEW | `tickets/evidence/ING-002.md`: 74 mock tests pass (24 new); 2 live tests pass (1-month + forced-split parity) |
+| ING-003 | Immutable local storage and manifests | READY FOR REVIEW | `tickets/evidence/ING-003.md`: local filesystem and mocked-source tests cover interruption, resume, corruption, and concurrent writes |
+| ING-004 | Historical backfill CLI | NOT STARTED | — |
+| ING-005 | Dual-watermark incremental ingestion | NOT STARTED | — |
+| ING-006 | Catalog reconciliation | NOT STARTED | — |
+| ING-007 | Durable downstream dispatch | NOT STARTED | — |
+| DBX-001 | Bronze Delta observations | NOT STARTED | — |
+| DBX-002 | Silver canonical events and history | NOT STARTED | — |
+| DBX-003 | Geospatial dimensions and Gold analytics | NOT STARTED | — |
+| EDA-001 | Catalog completeness and experimental design | NOT STARTED | — |
+| BI-001 | Power BI semantic model and report scaffold | NOT STARTED | — |
+| ML-001 | Poisson baseline and evaluation harness | NOT STARTED | — |
+| ML-002 | ML challengers and MLflow | NOT STARTED | — |
+| PUB-001 | Validated immutable release contract | NOT STARTED | — |
+| WEB-001 | Public website locally | NOT STARTED | — |
+| AZ-001 | Azure cost and infrastructure readiness | NOT STARTED | — |
+| AZ-002 | Approved Azure end-to-end integration | NOT STARTED | — |
+| OPS-001 | Monitoring and operational handoff | NOT STARTED | — |

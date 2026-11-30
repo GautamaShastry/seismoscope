@@ -1,0 +1,31 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Data: raw landing and local control state stay private and out of git
+data/
+control/
+landing/
+.storage-private/
+
+# Local credentials and environment
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
