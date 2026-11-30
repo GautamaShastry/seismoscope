@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -134,6 +135,17 @@ class QueryResult:
         return self.feature_count == 0
 
 
+@dataclass(frozen=True)
+class EventDetailResult(_Fetched):
+    """Exact event lookup, including its untouched response and parsed feature."""
+
+    feature: dict[str, object] | None
+
+
+def is_event_id(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) is not None
+
+
 # --------------------------------------------------------------------------
 # Pure parsing / validation (no transport)
 # --------------------------------------------------------------------------
@@ -232,6 +244,25 @@ def validate_feature_collection(
                     attempts=attempts,
                 )
     return len(features), metadata_count
+
+
+def parse_event_feature(raw: bytes, *, attempts: int = 0) -> dict[str, object]:
+    """Parse the single feature from an exact GeoJSON lookup."""
+    payload = _decode_json(raw, "event_detail", 200, attempts)
+    if (
+        isinstance(payload, dict)
+        and payload.get("type") == "FeatureCollection"
+        and validate_feature_collection(raw, endpoint="event_detail", attempts=attempts)[0] == 1
+    ):
+        payload = payload["features"][0]
+    if not isinstance(payload, dict) or payload.get("type") != "Feature":
+        raise MalformedResponseError(
+            "exact lookup did not return a single GeoJSON feature",
+            endpoint="event_detail",
+            status=200,
+            attempts=attempts,
+        )
+    return payload
 
 
 def parse_retry_after(value: str | None, now: datetime) -> float | None:
@@ -406,6 +437,34 @@ class USGSClient:
             metadata_count=metadata_count,
         )
 
+    def event_detail(
+        self,
+        event_id: str,
+        *,
+        include_deleted: bool = False,
+        deadline: float | None = None,
+    ) -> EventDetailResult:
+        """Look up exactly one ID without spatial, occurrence, magnitude, or type filters."""
+        if not is_event_id(event_id):
+            raise ValueError("invalid source event ID")
+        params = {"eventid": event_id, "format": "geojson"}
+        if include_deleted:
+            params["includedeleted"] = "true"
+        fetched = self._get("query", params, deadline, additional_statuses=(404, 409))
+        if fetched.status == 204:
+            self._require_empty_204(fetched, "event_detail")
+        feature = parse_event_feature(fetched.raw_bytes, attempts=fetched.attempts) if fetched.status == 200 else None
+        return EventDetailResult(
+            fetched.status,
+            fetched.raw_bytes,
+            fetched.url,
+            fetched.params,
+            fetched.retrieved_at,
+            fetched.attempts,
+            fetched.sha256,
+            feature,
+        )
+
     # -- internals --------------------------------------------------------
 
     @staticmethod
@@ -419,7 +478,14 @@ class USGSClient:
         ceiling = min(self._policy.backoff_cap_s, self._policy.backoff_base_s * (2 ** (attempt - 1)))
         return self._rng.uniform(0.0, ceiling)
 
-    def _get(self, endpoint: str, params: Mapping[str, str], deadline: float | None) -> _Fetched:
+    def _get(
+        self,
+        endpoint: str,
+        params: Mapping[str, str],
+        deadline: float | None,
+        *,
+        additional_statuses: tuple[int, ...] = (),
+    ) -> _Fetched:
         url = self._config.base_url + endpoint
         frozen_params = dict(params)
         prepared_url = requests.Request("GET", url, params=frozen_params).prepare().url or url
@@ -449,7 +515,7 @@ class USGSClient:
                 ) from None
             else:
                 status = response.status_code
-                if status in SUCCESS_STATUSES:
+                if status in SUCCESS_STATUSES or status in additional_statuses:
                     raw = response.content  # exact entity body; never re-serialized
                     if self._monotonic() >= effective_deadline:
                         response.close()

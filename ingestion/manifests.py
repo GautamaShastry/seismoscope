@@ -389,11 +389,26 @@ class ManifestStore:
         """Read committed evidence, checking the schema, coverage, and raw bytes."""
         return self._verify(batch_id, self._storage.read(_committed_key(batch_id)))
 
+    def read_metadata(self, batch_id: str) -> CommittedManifest:
+        """Verify the committed metadata. Call read_partition before using any selected raw bytes."""
+        return self._verify(batch_id, self._storage.read(_committed_key(batch_id)), verify_payload=False)
+
+    def read_partition(self, record: PartitionRecord) -> bytes:
+        """Verify and return the exact bytes of a partition from a validated manifest."""
+        try:
+            raw = self._storage.read(record["path"])
+        except FileNotFoundError:
+            raise ManifestError(f"missing raw object for {record['partition_id']}") from None
+        _check_payload(record, raw)
+        return raw
+
     def _verify(
         self,
         batch_id: str,
         raw: bytes,
         expected_mode: str | None = None,
+        *,
+        verify_payload: bool = True,
     ) -> CommittedManifest:
         document = _decode(raw)
         header, requested = _header(document, batch_id, expected_mode)
@@ -403,9 +418,24 @@ class ManifestStore:
             raise ManifestError("commit time precedes the start of the run")
         parts = header["partitions"]
         if "streams" in header:
-            incomplete = any(self._check_streams(batch_id, header["streams"], parts).values())
+            incomplete = any(
+                self._check_streams(
+                    batch_id,
+                    header["streams"],
+                    parts,
+                    verify_payload=verify_payload,
+                ).values()
+            )
         else:
-            incomplete = bool(self._check_parts(batch_id, header["mode"], requested, parts))
+            incomplete = bool(
+                self._check_parts(
+                    batch_id,
+                    header["mode"],
+                    requested,
+                    parts,
+                    verify_payload=verify_payload,
+                )
+            )
         if incomplete:
             raise ManifestError("manifest coverage is incomplete")
         if _integer(document.get("raw_record_count"), "raw_record_count") != sum(
@@ -419,6 +449,8 @@ class ManifestStore:
         batch_id: str,
         layouts: Mapping[str, StreamCoverage],
         parts: list[PartitionRecord],
+        *,
+        verify_payload: bool = True,
     ) -> dict[str, list[TimeWindow]]:
         grouped: dict[str, list[PartitionRecord]] = {name: [] for name in layouts}
         for part in parts:
@@ -430,6 +462,7 @@ class ManifestStore:
                 _window(layout["coverage"]),
                 grouped[name],
                 layout["filter_params"],
+                verify_payload=verify_payload,
             )
             for name, layout in layouts.items()
         }
@@ -441,6 +474,8 @@ class ManifestStore:
         requested: TimeWindow,
         parts: list[PartitionRecord],
         scope: dict[str, str] | None = None,
+        *,
+        verify_payload: bool = True,
     ) -> list[TimeWindow]:
         gaps: list[TimeWindow] = []
         windows = []
@@ -455,11 +490,8 @@ class ManifestStore:
                 raise ManifestError("partition coverage overlaps or exceeds the requested period")
             if window.start_ms != cursor:
                 gaps.append(TimeWindow(cursor, window.start_ms))
-            try:
-                raw = self._storage.read(record["path"])
-            except FileNotFoundError:
-                raise ManifestError(f"missing raw object for {record['partition_id']}") from None
-            _check_payload(record, raw)
+            if verify_payload:
+                self.read_partition(record)
             cursor = window.end_ms
         if cursor < requested.end_ms:
             gaps.append(TimeWindow(cursor, requested.end_ms))
