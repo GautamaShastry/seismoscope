@@ -11,8 +11,8 @@ import io
 import json
 import random
 import unittest
-from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 import requests
 
@@ -31,12 +31,12 @@ from ingestion.partitioning import (
     verify_coverage,
 )
 
-UTC = timezone.utc
+UTC = UTC
 
 
-def ms(*args: int) -> int:
-    """Epoch ms for datetime(*args, tzinfo=UTC); trailing arg may be milliseconds via microsecond*1000."""
-    return to_epoch_ms(datetime(*args, tzinfo=UTC))
+def ms(year: int, month: int, day: int, hour: int = 0) -> int:
+    """Epoch milliseconds of a UTC calendar time."""
+    return to_epoch_ms(datetime(year, month, day, hour, tzinfo=UTC))
 
 
 def parse_api_time(value: str) -> int:
@@ -59,8 +59,9 @@ class SyntheticCatalogSession:
     return for every query.
     """
 
-    def __init__(self, event_times_ms: list[int], *, count_drift: Optional[list[int]] = None,
-                 fail_query: Optional[int] = None) -> None:
+    def __init__(
+        self, event_times_ms: list[int], *, count_drift: list[int] | None = None, fail_query: int | None = None
+    ) -> None:
         self.events = [(f"syn{i:06d}", t) for i, t in enumerate(sorted(event_times_ms))]
         self.count_drift = list(count_drift or [])
         self.fail_query = fail_query
@@ -86,8 +87,7 @@ class SyntheticCatalogSession:
             "type": "FeatureCollection",
             "metadata": {"title": "SYNTHETIC"},
             "features": [
-                {"type": "Feature", "id": eid, "properties": {"time": t}, "geometry": None}
-                for eid, t in selected
+                {"type": "Feature", "id": eid, "properties": {"time": t}, "geometry": None} for eid, t in selected
             ],
         }
         return response(200, json.dumps(body).encode())
@@ -98,8 +98,12 @@ SMALL = IngestionConfig(split_threshold=2, api_limit=3)
 
 def make(session: SyntheticCatalogSession, max_mismatch_retries: int = 2) -> Partitioner:
     client = USGSClient(session, config=SMALL, sleep=lambda _: None, rng=random.Random(0))  # type: ignore[arg-type]
-    return Partitioner(client, split_threshold=SMALL.split_threshold, api_limit=SMALL.api_limit,
-                       max_mismatch_retries=max_mismatch_retries)
+    return Partitioner(
+        client,
+        split_threshold=SMALL.split_threshold,
+        api_limit=SMALL.api_limit,
+        max_mismatch_retries=max_mismatch_retries,
+    )
 
 
 def hist(start: datetime, end: datetime) -> QueryFilters:
@@ -128,7 +132,7 @@ class WindowTests(unittest.TestCase):
     def test_invalid_windows_rejected(self) -> None:
         for args in ((5, 5), (6, 5), (1.0, 2), (True, 2)):
             with self.subTest(args=args), self.assertRaises(ConfigError):
-                TimeWindow(*args)  # type: ignore[arg-type]
+                TimeWindow(*args)
 
     def test_integer_midpoint_split(self) -> None:
         self.assertEqual(TimeWindow(0, 3).split(), (TimeWindow(0, 1), TimeWindow(1, 3)))
@@ -199,15 +203,16 @@ class AdaptiveSplitTests(unittest.TestCase):
         jan, feb, mar = ms(2024, 1, 1), ms(2024, 2, 1), ms(2024, 3, 1)
         requested = TimeWindow(jan, mar)
         events = [
-            jan,                     # requested start: included
-            feb - 1,                 # last ms of January
-            feb, feb,                # exactly at month boundary (belongs to February)
+            jan,  # requested start: included
+            feb - 1,  # last ms of January
+            feb,
+            feb,  # exactly at month boundary (belongs to February)
             feb + 1,
             jan + (feb - jan) // 2,  # first split midpoint of January
             jan + (feb - jan) // 4,
-            mar - 1,                 # last ms of requested range
-            mar,                     # requested end: excluded (half-open)
-            jan - 1,                 # before range: excluded
+            mar - 1,  # last ms of requested range
+            mar,  # requested end: excluded (half-open)
+            jan - 1,  # before range: excluded
         ]
         session = SyntheticCatalogSession(events)
         extraction = make(session).extract("backfill", requested, hist)
@@ -220,7 +225,7 @@ class AdaptiveSplitTests(unittest.TestCase):
         self.assertEqual(extraction.raw_record_count, 8)
         # Each event lands in the leaf whose half-open window contains it.
         for leaf in extraction.leaves:
-            for feature in (json.loads(leaf.query.raw_bytes)["features"] if leaf.query.raw_bytes else []):
+            for feature in json.loads(leaf.query.raw_bytes)["features"] if leaf.query.raw_bytes else []:
                 self.assertTrue(leaf.window.contains_ms(feature["properties"]["time"]))
         self.assertGreater(extraction.split_count, 0)
         self.assertEqual(list(extraction.windows), sorted(extraction.windows))
@@ -231,8 +236,10 @@ class AdaptiveSplitTests(unittest.TestCase):
         make(session).extract("backfill", TimeWindow(ms(2024, 1, 1), ms(2024, 3, 1)), hist)
         self.assertEqual(
             [(c["starttime"], c["endtime"]) for c in session.query_calls],
-            [("2024-01-01T00:00:00.000", "2024-01-31T23:59:59.999"),
-             ("2024-02-01T00:00:00.000", "2024-02-29T23:59:59.999")],
+            [
+                ("2024-01-01T00:00:00.000", "2024-01-31T23:59:59.999"),
+                ("2024-02-01T00:00:00.000", "2024-02-29T23:59:59.999"),
+            ],
         )
 
     def test_dense_cluster_splits_to_millisecond_leaves(self) -> None:
@@ -249,8 +256,11 @@ class AdaptiveSplitTests(unittest.TestCase):
         events = [ms(2024, 1, 10), ms(2024, 1, 11), ms(2024, 1, 25)]
         session = SyntheticCatalogSession(events)
         extraction = make(session).extract("backfill", TimeWindow(ms(2024, 1, 1), ms(2024, 2, 1)), hist)
-        whole_month = [c for c in session.query_calls if c["starttime"] == "2024-01-01T00:00:00.000"
-                       and c["endtime"] == "2024-01-31T23:59:59.999"]
+        whole_month = [
+            c
+            for c in session.query_calls
+            if c["starttime"] == "2024-01-01T00:00:00.000" and c["endtime"] == "2024-01-31T23:59:59.999"
+        ]
         self.assertEqual(whole_month, [])
         self.assertEqual(extraction.raw_record_count, 3)
 
@@ -287,8 +297,11 @@ class AdaptiveSplitTests(unittest.TestCase):
         session = SyntheticCatalogSession([t, t, t, t])
         updated = datetime(2023, 12, 1, tzinfo=UTC)
         with self.assertRaises(UnsplittableIntervalError):
-            make(session).extract("revision", TimeWindow(ms(2024, 1, 1), ms(2024, 2, 1)),
-                                  lambda s, e: revision_filters(s, e, updated, SMALL, include_deleted="true"))
+            make(session).extract(
+                "revision",
+                TimeWindow(ms(2024, 1, 1), ms(2024, 2, 1)),
+                lambda s, e: revision_filters(s, e, updated, SMALL, include_deleted="true"),
+            )
 
 
 class CountMismatchTests(unittest.TestCase):
@@ -305,8 +318,7 @@ class CountMismatchTests(unittest.TestCase):
     def test_persistent_mismatch_fails_after_bound(self) -> None:
         session = SyntheticCatalogSession([ms(2024, 1, 10)], count_drift=[-1] * 10)
         with self.assertRaises(CountMismatchError):
-            make(session, max_mismatch_retries=2).extract(
-                "backfill", TimeWindow(ms(2024, 1, 1), ms(2024, 2, 1)), hist)
+            make(session, max_mismatch_retries=2).extract("backfill", TimeWindow(ms(2024, 1, 1), ms(2024, 2, 1)), hist)
         self.assertEqual(len(session.count_calls), 3)
         self.assertEqual(len(session.query_calls), 3)
 
@@ -330,18 +342,18 @@ class ErrorPropagationTests(unittest.TestCase):
 
     def test_filter_factory_must_not_change_bounds(self) -> None:
         session = SyntheticCatalogSession([])
-        bad: Callable[[datetime, datetime], QueryFilters] = lambda s, e: QueryFilters(
-            starttime=s, endtime=from_epoch_ms(to_epoch_ms(e) + 1), area=StudyArea())
+
+        def bad(start: datetime, end: datetime) -> QueryFilters:
+            return QueryFilters(starttime=start, endtime=from_epoch_ms(to_epoch_ms(end) + 1), area=StudyArea())
+
         with self.assertRaises(ConfigError):
             make(session).extract("backfill", TimeWindow(ms(2024, 1, 1), ms(2024, 2, 1)), bad)
 
     def test_partitioner_config_validation(self) -> None:
         client = USGSClient(SyntheticCatalogSession([]), config=SMALL)  # type: ignore[arg-type]
-        for kwargs in ({"split_threshold": 3, "api_limit": 3}, {"split_threshold": 0, "api_limit": 3},
-                       {"split_threshold": 2, "api_limit": 3, "max_mismatch_retries": -1},
-                       {"split_threshold": 2, "api_limit": 3, "max_mismatch_retries": 9}):
-            with self.subTest(kwargs=kwargs), self.assertRaises(ConfigError):
-                Partitioner(client, **kwargs)
+        for threshold, limit, retries in ((3, 3, 2), (0, 3, 2), (2, 3, -1), (2, 3, 9)):
+            with self.subTest(threshold=threshold, limit=limit, retries=retries), self.assertRaises(ConfigError):
+                Partitioner(client, split_threshold=threshold, api_limit=limit, max_mismatch_retries=retries)
 
 
 if __name__ == "__main__":

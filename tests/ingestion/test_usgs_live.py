@@ -11,13 +11,13 @@ from __future__ import annotations
 import json
 import os
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from ingestion.clients.usgs import USGSClient, sha256_hex
 from ingestion.config import IngestionConfig, QueryFilters, historical_filters
 
 LIVE = os.environ.get("SEISMOSCOPE_LIVE_TESTS") == "1"
-UTC = timezone.utc
+UTC = UTC
 
 
 @unittest.skipUnless(LIVE, "live USGS test; set SEISMOSCOPE_LIVE_TESTS=1 to run")
@@ -35,9 +35,9 @@ class LiveUsgsContractTest(unittest.TestCase):
         result = self.client.query(filters)
 
         print(
-            "\nLIVE one-day: url=%s status=%s count_preflight=%s features=%s metadata_count=%s bytes=%s sha256=%s retrieved_at=%s"
-            % (result.url, result.status, count.count, result.feature_count, result.metadata_count,
-               len(result.raw_bytes), result.sha256, result.retrieved_at.isoformat())
+            f"\nLIVE one-day: url={result.url} status={result.status} count_preflight={count.count} "
+            f"features={result.feature_count} metadata_count={result.metadata_count} "
+            f"bytes={len(result.raw_bytes)} sha256={result.sha256} retrieved_at={result.retrieved_at.isoformat()}"
         )
         self.assertIn(result.status, (200, 204))
         self.assertEqual(result.sha256, sha256_hex(result.raw_bytes))
@@ -59,9 +59,9 @@ class LiveUsgsContractTest(unittest.TestCase):
         result = self.client.query(filters)
 
         print(
-            "\nLIVE empty window: count_status=%s count=%s count_body=%r query_status=%s bytes=%s metadata_count=%s"
-            % (count.status, count.count, count.raw_bytes[:80], result.status, len(result.raw_bytes),
-               result.metadata_count)
+            f"\nLIVE empty window: count_status={count.status} count={count.count} "
+            f"count_body={count.raw_bytes[:80]!r} query_status={result.status} "
+            f"bytes={len(result.raw_bytes)} metadata_count={result.metadata_count}"
         )
         self.assertEqual(count.count, 0)
         self.assertEqual(result.feature_count, 0)

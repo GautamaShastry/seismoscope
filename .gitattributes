@@ -1,0 +1,9 @@
+# Normalize text to LF in the repository and working tree on every OS,
+# so diffs stay clean and byte-level fixtures/checksums do not drift.
+* text=auto eol=lf
+
+# Raw source payloads must never be line-ending converted (exact bytes + SHA256).
+*.geojson -text
+*.json.gz -text
+*.parquet binary
+*.pbix binary

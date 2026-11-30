@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Literal, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 USGS_FDSN_EVENT_BASE_URL = "https://earthquake.usgs.gov/fdsnws/event/1/"
 
@@ -43,7 +43,7 @@ def require_utc(value: datetime, name: str) -> datetime:
         raise ConfigError(f"{name} must be UTC (offset {value.utcoffset()} given)")
     if value.microsecond % 1000 != 0:
         raise ConfigError(f"{name} has sub-millisecond precision; use whole milliseconds")
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def format_api_time(value: datetime) -> str:
@@ -128,7 +128,7 @@ class IngestionConfig:
     """Explicit ingestion scope and defaults (specs/ingestion-design.md section 2)."""
 
     base_url: str = USGS_FDSN_EVENT_BASE_URL
-    historical_start: datetime = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    historical_start: datetime = datetime(2000, 1, 1, tzinfo=UTC)
     area: StudyArea = field(default_factory=StudyArea)
     historical_min_magnitude: float = 2.5
     event_type: str = "earthquake"
@@ -163,10 +163,10 @@ class QueryFilters:
     starttime: datetime
     endtime: datetime
     area: StudyArea
-    min_magnitude: Optional[float] = None
-    event_type: Optional[str] = None
-    updated_after: Optional[datetime] = None
-    include_deleted: Optional[IncludeDeleted] = None
+    min_magnitude: float | None = None
+    event_type: str | None = None
+    updated_after: datetime | None = None
+    include_deleted: IncludeDeleted | None = None
 
     def __post_init__(self) -> None:
         require_utc(self.starttime, "starttime")
@@ -201,9 +201,7 @@ class QueryFilters:
         return params
 
 
-def historical_filters(
-    starttime: datetime, endtime: datetime, config: IngestionConfig
-) -> QueryFilters:
+def historical_filters(starttime: datetime, endtime: datetime, config: IngestionConfig) -> QueryFilters:
     """Backfill / new-occurrence filters: study area, M>=threshold, earthquakes."""
     return QueryFilters(
         starttime=starttime,
@@ -219,7 +217,7 @@ def revision_filters(
     endtime: datetime,
     updated_after: datetime,
     config: IngestionConfig,
-    include_deleted: Optional[IncludeDeleted] = None,
+    include_deleted: IncludeDeleted | None = None,
 ) -> QueryFilters:
     """Revision-stream filters: study area and updatedafter only.
 

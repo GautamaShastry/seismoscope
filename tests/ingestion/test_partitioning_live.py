@@ -11,14 +11,14 @@ from __future__ import annotations
 import json
 import os
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from ingestion.clients.usgs import USGSClient
 from ingestion.config import IngestionConfig, historical_filters
 from ingestion.partitioning import Partitioner, TimeWindow, verify_coverage
 
 LIVE = os.environ.get("SEISMOSCOPE_LIVE_TESTS") == "1"
-UTC = timezone.utc
+UTC = UTC
 
 
 def ids_of(raw: bytes) -> list[str]:
@@ -37,8 +37,10 @@ class LivePartitioningTest(unittest.TestCase):
         extraction = Partitioner(self.client).extract("backfill", requested, self.factory)
         verify_coverage(requested, extraction.windows)
         for leaf in extraction.leaves:
-            print(f"\nLIVE month leaf {leaf.leaf_id}: preflight={leaf.count_preflight} "
-                  f"features={leaf.feature_count} attempts={leaf.partition_attempts} sha256={leaf.query.sha256}")
+            print(
+                f"\nLIVE month leaf {leaf.leaf_id}: preflight={leaf.count_preflight} "
+                f"features={leaf.feature_count} attempts={leaf.partition_attempts} sha256={leaf.query.sha256}"
+            )
             self.assertEqual(leaf.count_preflight, leaf.feature_count)
         ids = [i for leaf in extraction.leaves for i in ids_of(leaf.query.raw_bytes)]
         self.assertEqual(len(ids), len(set(ids)))
@@ -46,11 +48,15 @@ class LivePartitioningTest(unittest.TestCase):
     def test_forced_split_matches_unsplit_query(self) -> None:
         requested = TimeWindow.from_datetimes(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 8, tzinfo=UTC))
         whole = self.client.query(self.factory(requested.start, requested.api_end_inclusive))
-        split = Partitioner(self.client, split_threshold=2, api_limit=20_000).extract("backfill", requested, self.factory)
+        split = Partitioner(self.client, split_threshold=2, api_limit=20_000).extract(
+            "backfill", requested, self.factory
+        )
         verify_coverage(requested, split.windows)
         split_ids = [i for leaf in split.leaves for i in ids_of(leaf.query.raw_bytes)]
-        print(f"\nLIVE forced split: unsplit_features={whole.feature_count} leaves={len(split.leaves)} "
-              f"splits={split.split_count} split_features={split.raw_record_count}")
+        print(
+            f"\nLIVE forced split: unsplit_features={whole.feature_count} leaves={len(split.leaves)} "
+            f"splits={split.split_count} split_features={split.raw_record_count}"
+        )
         self.assertEqual(len(split_ids), len(set(split_ids)), "event returned by two leaves")
         self.assertEqual(set(split_ids), set(ids_of(whole.raw_bytes)))
 
