@@ -27,26 +27,26 @@ No persistence here: results are returned in memory (ING-003 persists them).
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import re
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Callable, Mapping, Optional, Protocol, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
 from ingestion.clients.usgs import CountResult, QueryResult
 from ingestion.config import ConfigError, QueryFilters, require_utc
 
 LOGGER = logging.getLogger("ingestion.partitioning")
 
-EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 ONE_MS = timedelta(milliseconds=1)
 _MODE_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _TIME_PARAMS = frozenset({"starttime", "endtime"})
 
-NON_ATOMIC_COUNT_NOTE = (
-    "count and query are separate non-atomic reads; a match is not a snapshot guarantee"
-)
+NON_ATOMIC_COUNT_NOTE = "count and query are separate non-atomic reads; a match is not a snapshot guarantee"
 
 
 # --------------------------------------------------------------------------
@@ -103,7 +103,7 @@ class TimeWindow:
             raise ConfigError("window start must be before end (half-open, non-empty)")
 
     @classmethod
-    def from_datetimes(cls, start: datetime, end: datetime) -> "TimeWindow":
+    def from_datetimes(cls, start: datetime, end: datetime) -> TimeWindow:
         return cls(to_epoch_ms(start), to_epoch_ms(end))
 
     @property
@@ -126,12 +126,10 @@ class TimeWindow:
     def can_split(self) -> bool:
         return self.duration_ms >= 2
 
-    def split(self) -> tuple["TimeWindow", "TimeWindow"]:
+    def split(self) -> tuple[TimeWindow, TimeWindow]:
         """Split at the integer-millisecond midpoint (no float arithmetic)."""
         if not self.can_split():
-            raise UnsplittableIntervalError(
-                f"window [{self.start_ms}, {self.end_ms}) is a single millisecond"
-            )
+            raise UnsplittableIntervalError(f"window [{self.start_ms}, {self.end_ms}) is a single millisecond")
         mid = self.start_ms + self.duration_ms // 2
         return TimeWindow(self.start_ms, mid), TimeWindow(mid, self.end_ms)
 
@@ -169,7 +167,7 @@ def verify_coverage(requested: TimeWindow, windows: Sequence[TimeWindow]) -> Non
         raise CoverageError("gap at start of requested window")
     if ordered[-1].end_ms != requested.end_ms:
         raise CoverageError("gap or overrun at end of requested window")
-    for left, right in zip(ordered, ordered[1:]):
+    for left, right in itertools.pairwise(ordered):
         if left.end_ms < right.start_ms:
             raise CoverageError(f"gap between {left.end_ms} and {right.start_ms}")
         if left.end_ms > right.start_ms:
@@ -190,9 +188,14 @@ def leaf_id(mode: str, window: TimeWindow, filter_params: Mapping[str, str]) -> 
     """Deterministic leaf ID from mode, normalized filters and window bounds."""
     validate_mode(mode)
     canonical = json.dumps(
-        {"mode": mode, "filters": dict(sorted(filter_params.items())),
-         "start_ms": window.start_ms, "end_ms": window.end_ms},
-        sort_keys=True, separators=(",", ":"),
+        {
+            "mode": mode,
+            "filters": dict(sorted(filter_params.items())),
+            "start_ms": window.start_ms,
+            "end_ms": window.end_ms,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
     )
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
     return f"{mode}-{window.start_ms}-{window.end_ms}-{digest}"
@@ -209,9 +212,9 @@ def validate_mode(mode: str) -> None:
 
 
 class EventClient(Protocol):
-    def count(self, filters: QueryFilters, *, deadline: Optional[float] = None) -> CountResult: ...
+    def count(self, filters: QueryFilters, *, deadline: float | None = None) -> CountResult: ...
 
-    def query(self, filters: QueryFilters, *, deadline: Optional[float] = None) -> QueryResult: ...
+    def query(self, filters: QueryFilters, *, deadline: float | None = None) -> QueryResult: ...
 
 
 FilterFactory = Callable[[datetime, datetime], QueryFilters]
@@ -224,7 +227,7 @@ class LeafResult:
     mode: str
     window: TimeWindow
     filter_params: Mapping[str, str]
-    count_preflight: Optional[int]
+    count_preflight: int | None
     query: QueryResult
     partition_attempts: int
     notes: tuple[str, ...]
@@ -262,14 +265,18 @@ class Partitioner:
         split_threshold: int = 19_000,
         api_limit: int = 20_000,
         max_mismatch_retries: int = 2,
-        logger: Optional[logging.Logger] = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         for name, value in (("split_threshold", split_threshold), ("api_limit", api_limit)):
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ConfigError(f"{name} must be a positive integer")
         if split_threshold >= api_limit:
             raise ConfigError("split_threshold must be below api_limit")
-        if isinstance(max_mismatch_retries, bool) or not isinstance(max_mismatch_retries, int) or not 0 <= max_mismatch_retries <= 5:
+        if (
+            isinstance(max_mismatch_retries, bool)
+            or not isinstance(max_mismatch_retries, int)
+            or not 0 <= max_mismatch_retries <= 5
+        ):
             raise ConfigError("max_mismatch_retries must be an integer in [0, 5]")
         self._client = client
         self._split_threshold = split_threshold
@@ -283,7 +290,7 @@ class Partitioner:
         requested: TimeWindow,
         make_filters: FilterFactory,
         *,
-        deadline: Optional[float] = None,
+        deadline: float | None = None,
         on_leaf: Callable[[LeafResult], None] | None = None,
     ) -> PartitionedExtraction:
         """Extract ``requested`` as calendar months, split adaptively, in time order.
@@ -329,8 +336,8 @@ class Partitioner:
         mode: str,
         window: TimeWindow,
         make_filters: FilterFactory,
-        deadline: Optional[float],
-    ) -> "LeafResult | tuple[TimeWindow, TimeWindow]":
+        deadline: float | None,
+    ) -> LeafResult | tuple[TimeWindow, TimeWindow]:
         filters = make_filters(window.start, window.api_end_inclusive)
         if filters.starttime != window.start or filters.endtime != window.api_end_inclusive:
             raise ConfigError("filter factory must use the given window bounds unchanged")
@@ -343,7 +350,7 @@ class Partitioner:
         attempts = 0
         while True:
             attempts += 1
-            preflight: Optional[int] = None
+            preflight: int | None = None
             if use_preflight:
                 preflight = self._client.count(filters, deadline=deadline).count
                 if preflight > self._split_threshold:
@@ -366,6 +373,4 @@ class Partitioner:
             notes.append(note)
             self._log.warning("count mismatch for %s: %s", window, note)
             if attempts > self._max_mismatch_retries:
-                raise CountMismatchError(
-                    f"window {window}: count/query mismatch persisted after {attempts} attempts"
-                )
+                raise CountMismatchError(f"window {window}: count/query mismatch persisted after {attempts} attempts")

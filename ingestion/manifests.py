@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
-from typing import Callable, Mapping, TypedDict, cast
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import TypedDict, cast
 from uuid import uuid4
 
 from ingestion.clients.usgs import MalformedResponseError, sha256_hex, validate_feature_collection
 from ingestion.config import ConfigError, QueryFilters, format_api_time, require_utc
 from ingestion.partitioning import (
+    NON_ATOMIC_COUNT_NOTE,
     FilterFactory,
     LeafResult,
-    NON_ATOMIC_COUNT_NOTE,
     Partitioner,
     TimeWindow,
     leaf_id,
@@ -78,13 +79,21 @@ class ManifestStore:
     """Local-first run workflow over the storage contract, with injectable time."""
 
     def __init__(
-        self, storage: Storage, *, clock: Callable[[], datetime] | None = None,
+        self,
+        storage: Storage,
+        *,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._storage = storage
-        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     def start(
-        self, mode: str, requested: TimeWindow, make_filters: FilterFactory, *, code_version: str,
+        self,
+        mode: str,
+        requested: TimeWindow,
+        make_filters: FilterFactory,
+        *,
+        code_version: str,
     ) -> str:
         """Create a progress document before fetching anything and return its batch ID."""
         validate_mode(mode)
@@ -92,23 +101,31 @@ class ManifestStore:
             raise ManifestError("code_version is required")
         filters = _filters_for(requested, make_filters)
         batch_id = uuid4().hex
-        self._storage.compare_and_set(_progress_key(batch_id), None, {
-            "schema_version": SCHEMA_VERSION,
-            "batch_id": batch_id,
-            "mode": mode,
-            "status": "in_progress",
-            "started_at": _timestamp(self._clock()),
-            "coverage": _coverage(requested),
-            "source": SOURCE,
-            "code_version": code_version,
-            "filter_params": normalized_filter_params(filters),
-            "partitions": [],
-            "pending_partition": None,
-        })
+        self._storage.compare_and_set(
+            _progress_key(batch_id),
+            None,
+            {
+                "schema_version": SCHEMA_VERSION,
+                "batch_id": batch_id,
+                "mode": mode,
+                "status": "in_progress",
+                "started_at": _timestamp(self._clock()),
+                "coverage": _coverage(requested),
+                "source": SOURCE,
+                "code_version": code_version,
+                "filter_params": normalized_filter_params(filters),
+                "partitions": [],
+                "pending_partition": None,
+            },
+        )
         return batch_id
 
     def extract(
-        self, batch_id: str, partitioner: Partitioner, make_filters: FilterFactory, *,
+        self,
+        batch_id: str,
+        partitioner: Partitioner,
+        make_filters: FilterFactory,
+        *,
         deadline: float | None = None,
     ) -> CommittedManifest:
         """Resume a run, fetching only unverified gaps, then commit and return it."""
@@ -123,10 +140,11 @@ class ManifestStore:
         progress_key = _progress_key(batch_id)
         progress = _decode(self._storage.read(progress_key))
         header, requested = _header(progress, batch_id)
-        version = progress.get("version")
+        stored_version = progress.get("version")
         scope = _string_mapping(progress.get("filter_params"), "filter_params")
-        if progress.get("status") != "in_progress" or not isinstance(version, str) or not version:
+        if progress.get("status") != "in_progress" or not isinstance(stored_version, str) or not stored_version:
             raise ManifestError("invalid progress state or version")
+        version: str = stored_version
         if normalized_filter_params(_filters_for(requested, make_filters)) != scope:
             raise ManifestError("run filters changed since start")
 
@@ -138,8 +156,12 @@ class ManifestStore:
         def checkpoint(pending: PartitionRecord | None) -> None:
             nonlocal version
             version = self._storage.compare_and_set(
-                progress_key, version, {
-                    **progress_fields, "partitions": parts, "pending_partition": pending,
+                progress_key,
+                version,
+                {
+                    **progress_fields,
+                    "partitions": parts,
+                    "pending_partition": pending,
                 },
             )
 
@@ -187,7 +209,11 @@ class ManifestStore:
         for gap in gaps:
             for month in month_windows(gap):
                 partitioner.extract(
-                    mode, month, checked_filters, deadline=deadline, on_leaf=save_leaf,
+                    mode,
+                    month,
+                    checked_filters,
+                    deadline=deadline,
+                    on_leaf=save_leaf,
                 )
 
         parts.sort(key=lambda part: part["coverage"]["start_inclusive"])
@@ -230,7 +256,11 @@ class ManifestStore:
         return cast(CommittedManifest, document)
 
     def _check_parts(
-        self, batch_id: str, mode: str, requested: TimeWindow, parts: list[PartitionRecord],
+        self,
+        batch_id: str,
+        mode: str,
+        requested: TimeWindow,
+        parts: list[PartitionRecord],
         scope: dict[str, str] | None = None,
     ) -> list[TimeWindow]:
         gaps: list[TimeWindow] = []
@@ -367,7 +397,10 @@ def _integer(value: object, field: str, minimum: int = 0) -> int:
 
 
 def _partition_window(
-    record: PartitionRecord, batch_id: str, mode: str, scope: Mapping[str, str] | None,
+    record: PartitionRecord,
+    batch_id: str,
+    mode: str,
+    scope: Mapping[str, str] | None,
 ) -> TimeWindow:
     window = _window(record.get("coverage"))
     params = _string_mapping(record.get("query_params"), "query_params")

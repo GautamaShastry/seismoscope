@@ -22,7 +22,7 @@ SYNTHETIC_FEATURE_COLLECTION = (
     "  ],\n"
     '  "bbox": [-125, 32, -1, -114, 42, 700]\n'
     "}\n"
-).encode("utf-8")
+).encode()
 
 SYNTHETIC_FEATURE_COUNT = 2
 

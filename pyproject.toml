@@ -12,5 +12,62 @@ dependencies = [
     "requests==2.32.3",
 ]
 
+[project.optional-dependencies]
+# Development-only tooling; pinned so local, agent and CI checks agree.
+dev = [
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "types-requests==2.33.0.20261030",
+]
+
 [tool.setuptools.packages.find]
 include = ["ingestion*"]
+
+# ---------------------------------------------------------------------------
+# Ruff: lint + format (replaces flake8/isort/black)
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes: unused imports/variables, undefined names
+    "I",        # import sorting
+    "B",        # bugbear: likely bugs
+    "UP",       # pyupgrade: modern syntax for the target version
+    "SIM",      # simplifications
+    "S",        # bandit: security smells
+    "DTZ",      # naive datetime usage (all timestamps must be UTC-aware)
+    "T20",      # stray print()
+    "RUF",      # ruff-specific checks
+]
+ignore = [
+    "S311",     # random is used for retry jitter, not cryptography
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, construct naive datetimes on purpose to test rejection,
+# and live tests print observed evidence.
+"tests/**" = ["S101", "DTZ001", "DTZ007", "T201"]
+# Developer scripts report to the console.
+"scripts/**" = ["T201"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ingestion", "tests"]
+
+# ---------------------------------------------------------------------------
+# Mypy: static types
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+files = ["ingestion", "tests", "scripts"]
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+# Test doubles intentionally pass fakes where real types are expected.
+disallow_untyped_calls = false

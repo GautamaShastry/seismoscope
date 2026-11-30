@@ -11,8 +11,8 @@ import json
 import logging
 import random
 import unittest
-from datetime import datetime, timedelta, timezone
-from typing import Any, Union
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest import mock
 
 import requests
@@ -34,11 +34,11 @@ from ingestion.clients.usgs import (
 from ingestion.config import HttpPolicy, IngestionConfig, QueryFilters, historical_filters, revision_filters
 from tests.ingestion import synthetic_fixtures as fx
 
-UTC = timezone.utc
+UTC = UTC
 NOW = datetime(2026, 11, 29, 8, 0, 0, tzinfo=UTC)
 START = datetime(2024, 1, 1, tzinfo=UTC)
 END = datetime(2024, 1, 1, 23, 59, 59, 999000, tzinfo=UTC)
-SECRET_MARKER = "BODY-MARKER-MUST-NOT-BE-LOGGED"
+BODY_MARKER = "BODY-MARKER-MUST-NOT-BE-LOGGED"
 
 
 def make_response(status: int, body: bytes = b"", headers: dict[str, str] | None = None) -> requests.Response:
@@ -50,7 +50,7 @@ def make_response(status: int, body: bytes = b"", headers: dict[str, str] | None
     return response
 
 
-Outcome = Union[requests.Response, BaseException]
+Outcome = requests.Response | BaseException
 
 
 class FakeSession:
@@ -93,7 +93,7 @@ def make_client(session: FakeSession, clock: FakeClock | None = None, **policy: 
     clock = clock or FakeClock()
     config = IngestionConfig(http=HttpPolicy(**policy)) if policy else IngestionConfig()
     client = USGSClient(
-        session,  # type: ignore[arg-type]
+        session,
         config=config,
         utcnow=clock.utcnow,
         monotonic=clock.monotonic,
@@ -211,8 +211,19 @@ class CountTests(unittest.TestCase):
         self.assertEqual(client.count(hist_filters()).count, 0)
 
     def test_malformed_counts_fail(self) -> None:
-        for body in (b"", b"abc", b"-1", b"1.5", b'{"count": -1}', b'{"count": 1.5}', b'{"count": true}',
-                     b'{"count": "12"}', b'{"total": 3}', b"[3]", b"\xff\xfe"):
+        for body in (
+            b"",
+            b"abc",
+            b"-1",
+            b"1.5",
+            b'{"count": -1}',
+            b'{"count": 1.5}',
+            b'{"count": true}',
+            b'{"count": "12"}',
+            b'{"total": 3}',
+            b"[3]",
+            b"\xff\xfe",
+        ):
             with self.subTest(body=body), self.assertRaises(MalformedResponseError):
                 parse_count_body(body)
 
@@ -305,7 +316,9 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(len(session.calls), 1)
 
     def test_5xx_then_success(self) -> None:
-        session = FakeSession(make_response(503), make_response(502), make_response(200, fx.SYNTHETIC_FEATURE_COLLECTION))
+        session = FakeSession(
+            make_response(503), make_response(502), make_response(200, fx.SYNTHETIC_FEATURE_COLLECTION)
+        )
         client, clock = make_client(session)
         result = client.query(hist_filters())
         self.assertEqual(result.attempts, 3)
@@ -376,6 +389,8 @@ class NestedRetryTests(unittest.TestCase):
     def test_default_session_has_no_adapter_retries(self) -> None:
         client = USGSClient()
         for adapter in client._session.adapters.values():
+            self.assertIsInstance(adapter, HTTPAdapter)
+            assert isinstance(adapter, HTTPAdapter)  # narrow for the type checker
             self.assertEqual(adapter.max_retries.total, 0)
 
     def test_session_with_adapter_retries_rejected(self) -> None:
@@ -387,23 +402,24 @@ class NestedRetryTests(unittest.TestCase):
 
 class LoggingSafetyTests(unittest.TestCase):
     def test_bodies_never_logged_or_in_errors(self) -> None:
-        body = f'{{"error": "{SECRET_MARKER}"'.encode()
+        body = f'{{"error": "{BODY_MARKER}"'.encode()
         cases = [
-            FakeSession(make_response(503, SECRET_MARKER.encode()), make_response(200, body)),
-            FakeSession(make_response(400, SECRET_MARKER.encode())),
-            FakeSession(make_response(200, f'{{"type":"{SECRET_MARKER}","features":[]}}'.encode())),
+            FakeSession(make_response(503, BODY_MARKER.encode()), make_response(200, body)),
+            FakeSession(make_response(400, BODY_MARKER.encode())),
+            FakeSession(make_response(200, f'{{"type":"{BODY_MARKER}","features":[]}}'.encode())),
         ]
         for session in cases:
             client, _ = make_client(session)
-            with self.subTest(session=len(session.outcomes)), self.assertLogs("ingestion.usgs", level=logging.DEBUG) as logs:
+            with (
+                self.subTest(session=len(session.outcomes)),
+                self.assertLogs("ingestion.usgs", level=logging.DEBUG) as logs,
+            ):
                 logging.getLogger("ingestion.usgs").debug("sentinel")
                 with self.assertRaises(Exception) as ctx:
                     client.query(hist_filters())
-            rendered = "\n".join(logs.output) + "\n" + "\n".join(
-                repr(record.__dict__) for record in logs.records
-            )
-            self.assertNotIn(SECRET_MARKER, rendered)
-            self.assertNotIn(SECRET_MARKER, str(ctx.exception))
+            rendered = "\n".join(logs.output) + "\n" + "\n".join(repr(record.__dict__) for record in logs.records)
+            self.assertNotIn(BODY_MARKER, rendered)
+            self.assertNotIn(BODY_MARKER, str(ctx.exception))
             self.assertIsNone(ctx.exception.__cause__)
 
 

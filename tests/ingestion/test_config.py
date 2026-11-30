@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 from ingestion.config import (
     ConfigError,
@@ -17,7 +17,7 @@ from ingestion.config import (
     revision_filters,
 )
 
-UTC = timezone.utc
+UTC = UTC
 START = datetime(2024, 1, 1, tzinfo=UTC)
 END = datetime(2024, 1, 31, 23, 59, 59, 999000, tzinfo=UTC)
 
@@ -61,7 +61,7 @@ class StudyAreaTests(unittest.TestCase):
             {"max_latitude": True},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ConfigError):
-                StudyArea(**kwargs)  # type: ignore[arg-type]
+                StudyArea(**kwargs)
 
 
 class PolicyAndConfigTests(unittest.TestCase):
@@ -96,7 +96,7 @@ class PolicyAndConfigTests(unittest.TestCase):
             {"update_overlap": timedelta(hours=-1)},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ConfigError):
-                IngestionConfig(**kwargs)  # type: ignore[arg-type]
+                IngestionConfig(**kwargs)
 
 
 class FilterTests(unittest.TestCase):
@@ -137,7 +137,7 @@ class FilterTests(unittest.TestCase):
             {"include_deleted": "yes"},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ConfigError):
-                QueryFilters(starttime=START, endtime=END, area=StudyArea(), **kwargs)  # type: ignore[arg-type]
+                QueryFilters(starttime=START, endtime=END, area=StudyArea(), **kwargs)
 
 
 if __name__ == "__main__":

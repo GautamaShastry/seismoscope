@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Protocol
+from collections.abc import Mapping
+from typing import Protocol
 
 
 class StorageError(Exception):
@@ -30,9 +31,7 @@ class Storage(Protocol):
         """Return sorted object keys beginning with prefix."""
         ...
 
-    def compare_and_set(
-        self, key: str, expected_version: str | None, document: Mapping[str, object]
-    ) -> str:
+    def compare_and_set(self, key: str, expected_version: str | None, document: Mapping[str, object]) -> str:
         """Write a JSON control document with a new reserved `version` field.
 
         Mutable keys are control/checkpoint.json and control/runs/<batch>/progress.json.

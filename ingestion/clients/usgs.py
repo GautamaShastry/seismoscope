@@ -21,10 +21,11 @@ import json
 import logging
 import random
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Protocol, TypeGuard
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -58,7 +59,7 @@ class USGSClientError(Exception):
         message: str,
         *,
         endpoint: str,
-        status: Optional[int] = None,
+        status: int | None = None,
         attempts: int = 0,
     ) -> None:
         detail = f"{message} [endpoint={endpoint} status={status} attempts={attempts}]"
@@ -126,7 +127,7 @@ class QueryResult:
     raw_bytes: bytes
     sha256: str
     feature_count: int
-    metadata_count: Optional[int]
+    metadata_count: int | None
 
     @property
     def is_empty(self) -> bool:
@@ -142,7 +143,7 @@ def sha256_hex(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _is_strict_int(value: Any) -> bool:
+def _is_strict_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -152,14 +153,18 @@ def _decode_json(raw: bytes, endpoint: str, status: int, attempts: int) -> Any:
     except UnicodeDecodeError as exc:
         raise MalformedResponseError(
             f"body is not valid UTF-8 (byte offset {exc.start})",
-            endpoint=endpoint, status=status, attempts=attempts,
+            endpoint=endpoint,
+            status=status,
+            attempts=attempts,
         ) from None
     try:
         return json.loads(text)
     except json.JSONDecodeError as exc:
         raise MalformedResponseError(
             f"invalid JSON ({exc.msg} at char {exc.pos})",
-            endpoint=endpoint, status=status, attempts=attempts,
+            endpoint=endpoint,
+            status=status,
+            attempts=attempts,
         ) from None
 
 
@@ -172,16 +177,20 @@ def parse_count_body(raw: bytes, *, endpoint: str = "count", status: int = 200, 
         raise MalformedResponseError("empty count body", endpoint=endpoint, status=status, attempts=attempts)
     payload = _decode_json(raw, endpoint, status, attempts)
     if not isinstance(payload, dict) or "count" not in payload:
-        raise MalformedResponseError("count body lacks a 'count' field", endpoint=endpoint, status=status, attempts=attempts)
+        raise MalformedResponseError(
+            "count body lacks a 'count' field", endpoint=endpoint, status=status, attempts=attempts
+        )
     count = payload["count"]
-    if not _is_strict_int(count) or count < 0:
-        raise MalformedResponseError("count is not a non-negative integer", endpoint=endpoint, status=status, attempts=attempts)
-    return count
+    if _is_strict_int(count) and count >= 0:
+        return count
+    raise MalformedResponseError(
+        "count is not a non-negative integer", endpoint=endpoint, status=status, attempts=attempts
+    )
 
 
 def validate_feature_collection(
     raw: bytes, *, endpoint: str = "query", status: int = 200, attempts: int = 0
-) -> tuple[int, Optional[int]]:
+) -> tuple[int, int | None]:
     """Validate the GeoJSON envelope; return (feature_count, metadata_count).
 
     Only the envelope is checked. Individual features must be JSON objects but
@@ -191,31 +200,41 @@ def validate_feature_collection(
         raise MalformedResponseError("empty body with status 200", endpoint=endpoint, status=status, attempts=attempts)
     payload = _decode_json(raw, endpoint, status, attempts)
     if not isinstance(payload, dict) or payload.get("type") != "FeatureCollection":
-        raise MalformedResponseError("not a GeoJSON FeatureCollection", endpoint=endpoint, status=status, attempts=attempts)
+        raise MalformedResponseError(
+            "not a GeoJSON FeatureCollection", endpoint=endpoint, status=status, attempts=attempts
+        )
     features = payload.get("features")
     if not isinstance(features, list):
         raise MalformedResponseError("'features' is not a list", endpoint=endpoint, status=status, attempts=attempts)
     for index, feature in enumerate(features):
         if not isinstance(feature, dict):
-            raise MalformedResponseError(f"feature {index} is not an object", endpoint=endpoint, status=status, attempts=attempts)
-    metadata_count: Optional[int] = None
+            raise MalformedResponseError(
+                f"feature {index} is not an object", endpoint=endpoint, status=status, attempts=attempts
+            )
+    metadata_count: int | None = None
     if "metadata" in payload:
         metadata = payload["metadata"]
         if not isinstance(metadata, dict):
-            raise MalformedResponseError("'metadata' is not an object", endpoint=endpoint, status=status, attempts=attempts)
+            raise MalformedResponseError(
+                "'metadata' is not an object", endpoint=endpoint, status=status, attempts=attempts
+            )
         if "count" in metadata:
             metadata_count = metadata["count"]
             if not _is_strict_int(metadata_count) or metadata_count < 0:
-                raise MalformedResponseError("metadata.count is not a non-negative integer", endpoint=endpoint, status=status, attempts=attempts)
+                raise MalformedResponseError(
+                    "metadata.count is not a non-negative integer", endpoint=endpoint, status=status, attempts=attempts
+                )
             if metadata_count != len(features):
                 raise MalformedResponseError(
                     f"metadata.count {metadata_count} != feature count {len(features)}",
-                    endpoint=endpoint, status=status, attempts=attempts,
+                    endpoint=endpoint,
+                    status=status,
+                    attempts=attempts,
                 )
     return len(features), metadata_count
 
 
-def parse_retry_after(value: Optional[str], now: datetime) -> Optional[float]:
+def parse_retry_after(value: str | None, now: datetime) -> float | None:
     """Seconds to wait from a Retry-After header (delta-seconds or HTTP-date).
 
     Returns None when absent or unparseable (caller falls back to backoff).
@@ -229,14 +248,28 @@ def parse_retry_after(value: Optional[str], now: datetime) -> Optional[float]:
         when = parsedate_to_datetime(value)
     except (TypeError, ValueError, IndexError):
         return None
-    if when is None:
-        return None
     if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
+        when = when.replace(tzinfo=UTC)
     return max(0.0, (when - now).total_seconds())
 
 
-def _session_has_nested_retries(session: requests.Session) -> bool:
+class HttpSession(Protocol):
+    """The part of ``requests.Session`` the client uses; real sessions and test doubles both fit."""
+
+    @property
+    def adapters(self) -> Mapping[str, Any]: ...
+
+    def get(
+        self,
+        url: str,
+        *,
+        params: dict[str, str],
+        timeout: tuple[float, float],
+        headers: dict[str, str],
+    ) -> requests.Response: ...
+
+
+def _session_has_nested_retries(session: HttpSession) -> bool:
     for adapter in session.adapters.values():
         if isinstance(adapter, HTTPAdapter):
             retries = adapter.max_retries
@@ -278,21 +311,21 @@ class USGSClient:
 
     def __init__(
         self,
-        session: Optional[requests.Session] = None,
+        session: HttpSession | None = None,
         *,
-        config: Optional[IngestionConfig] = None,
-        utcnow: Optional[Callable[[], datetime]] = None,
-        monotonic: Optional[Callable[[], float]] = None,
-        sleep: Optional[Callable[[float], None]] = None,
-        rng: Optional[random.Random] = None,
-        logger: Optional[logging.Logger] = None,
+        config: IngestionConfig | None = None,
+        utcnow: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        sleep: Callable[[float], None] | None = None,
+        rng: random.Random | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self._session = session if session is not None else _default_session()
         if _session_has_nested_retries(self._session):
             raise ValueError("session adapters must not retry; USGSClient is the single retry owner")
         self._config = config or IngestionConfig()
         self._policy = self._config.http
-        self._utcnow = utcnow or (lambda: datetime.now(timezone.utc))
+        self._utcnow = utcnow or (lambda: datetime.now(UTC))
         self._monotonic = monotonic or time.monotonic
         self._sleep = sleep or time.sleep
         self._rng = rng or random.Random()
@@ -300,7 +333,7 @@ class USGSClient:
 
     # -- public API -------------------------------------------------------
 
-    def count(self, filters: QueryFilters, *, deadline: Optional[float] = None) -> CountResult:
+    def count(self, filters: QueryFilters, *, deadline: float | None = None) -> CountResult:
         """Preflight count for the given explicit filters."""
         params = {**filters.to_params(), "format": "geojson"}
         fetched = self._get("count", params, deadline)
@@ -308,10 +341,14 @@ class USGSClient:
             self._require_empty_204(fetched, "count")
             count = 0
         else:
-            count = parse_count_body(fetched.raw_bytes, endpoint="count", status=fetched.status, attempts=fetched.attempts)
+            count = parse_count_body(
+                fetched.raw_bytes, endpoint="count", status=fetched.status, attempts=fetched.attempts
+            )
         self._log.info(
             "usgs count ok status=%d attempts=%d count=%d",
-            fetched.status, fetched.attempts, count,
+            fetched.status,
+            fetched.attempts,
+            count,
             extra={"endpoint": "count", "status": fetched.status, "attempts": fetched.attempts, "count": count},
         )
         return CountResult(
@@ -325,7 +362,7 @@ class USGSClient:
             sha256=fetched.sha256,
         )
 
-    def query(self, filters: QueryFilters, *, deadline: Optional[float] = None) -> QueryResult:
+    def query(self, filters: QueryFilters, *, deadline: float | None = None) -> QueryResult:
         """GeoJSON event query. 204 is a successful empty result with zero bytes."""
         params = {
             **filters.to_params(),
@@ -344,7 +381,10 @@ class USGSClient:
             )
         self._log.info(
             "usgs query ok status=%d attempts=%d features=%d bytes=%d",
-            fetched.status, fetched.attempts, feature_count, len(fetched.raw_bytes),
+            fetched.status,
+            fetched.attempts,
+            feature_count,
+            len(fetched.raw_bytes),
             extra={
                 "endpoint": "query",
                 "status": fetched.status,
@@ -379,7 +419,7 @@ class USGSClient:
         ceiling = min(self._policy.backoff_cap_s, self._policy.backoff_base_s * (2 ** (attempt - 1)))
         return self._rng.uniform(0.0, ceiling)
 
-    def _get(self, endpoint: str, params: Mapping[str, str], deadline: Optional[float]) -> _Fetched:
+    def _get(self, endpoint: str, params: Mapping[str, str], deadline: float | None) -> _Fetched:
         url = self._config.base_url + endpoint
         frozen_params = dict(params)
         prepared_url = requests.Request("GET", url, params=frozen_params).prepare().url or url
@@ -397,8 +437,8 @@ class USGSClient:
                 min(self._policy.connect_timeout_s, remaining),
                 min(self._policy.read_timeout_s, remaining),
             )
-            retry_after: Optional[float] = None
-            status: Optional[int] = None
+            retry_after: float | None = None
+            status: int | None = None
             try:
                 response = self._session.get(url, params=frozen_params, timeout=timeout, headers=headers)
             except TRANSIENT_EXCEPTIONS as exc:
@@ -437,11 +477,16 @@ class USGSClient:
             if self._monotonic() + delay >= effective_deadline:
                 raise DeadlineExceededError(
                     f"retry wait {delay:.1f}s would exceed deadline (last: {reason})",
-                    endpoint=endpoint, status=status, attempts=attempt,
+                    endpoint=endpoint,
+                    status=status,
+                    attempts=attempt,
                 )
             self._log.warning(
                 "usgs transient failure; retrying endpoint=%s reason=%s attempt=%d delay_s=%.3f",
-                endpoint, reason, attempt, delay,
+                endpoint,
+                reason,
+                attempt,
+                delay,
                 extra={
                     "endpoint": endpoint,
                     "reason": reason,
