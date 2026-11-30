@@ -6,7 +6,7 @@ Human acceptance is required before starting dependent work. Initial prototype i
 |---|---|---|---|
 | ING-001 | USGS client and configuration | ACCEPTED (user "go", 2026-11-29; no independent review recorded) | `tickets/evidence/ING-001.md`: 46 mock tests pass; 2 live tests pass; finding: GeoJSON empty result is 200, not 204 |
 | ING-002 | Adaptive temporal partitioning | READY FOR REVIEW | `tickets/evidence/ING-002.md`: 74 mock tests pass (24 new); 2 live tests pass (1-month + forced-split parity) |
-| ING-003 | Immutable local storage and manifests | NOT STARTED | — |
+| ING-003 | Immutable local storage and manifests | READY FOR REVIEW | `tickets/evidence/ING-003.md`: local filesystem and mocked-source tests cover interruption, resume, corruption, and concurrent writes |
 | ING-004 | Historical backfill CLI | NOT STARTED | — |
 | ING-005 | Dual-watermark incremental ingestion | NOT STARTED | — |
 | ING-006 | Catalog reconciliation | NOT STARTED | — |

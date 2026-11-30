@@ -188,7 +188,7 @@ def normalized_filter_params(filters: QueryFilters) -> dict[str, str]:
 
 def leaf_id(mode: str, window: TimeWindow, filter_params: Mapping[str, str]) -> str:
     """Deterministic leaf ID from mode, normalized filters and window bounds."""
-    _validate_mode(mode)
+    validate_mode(mode)
     canonical = json.dumps(
         {"mode": mode, "filters": dict(sorted(filter_params.items())),
          "start_ms": window.start_ms, "end_ms": window.end_ms},
@@ -198,8 +198,8 @@ def leaf_id(mode: str, window: TimeWindow, filter_params: Mapping[str, str]) -> 
     return f"{mode}-{window.start_ms}-{window.end_ms}-{digest}"
 
 
-def _validate_mode(mode: str) -> None:
-    if not isinstance(mode, str) or not _MODE_PATTERN.match(mode):
+def validate_mode(mode: str) -> None:
+    if not isinstance(mode, str) or not _MODE_PATTERN.fullmatch(mode):
         raise ConfigError("mode must be a lowercase slug, e.g. 'backfill'")
 
 
@@ -284,13 +284,15 @@ class Partitioner:
         make_filters: FilterFactory,
         *,
         deadline: Optional[float] = None,
+        on_leaf: Callable[[LeafResult], None] | None = None,
     ) -> PartitionedExtraction:
         """Extract ``requested`` as calendar months, split adaptively, in time order.
 
         Raises PartitionError (or a client error) without returning partial
         coverage; callers must not treat a raised extraction as complete.
+        If supplied, on_leaf receives each successful leaf before the next request.
         """
-        _validate_mode(mode)
+        validate_mode(mode)
         leaves: list[LeafResult] = []
         splits = 0
         for month in month_windows(requested):
@@ -299,6 +301,8 @@ class Partitioner:
                 window = stack.pop()
                 outcome = self._process(mode, window, make_filters, deadline)
                 if isinstance(outcome, LeafResult):
+                    if on_leaf is not None:
+                        on_leaf(outcome)
                     leaves.append(outcome)
                 else:
                     left, right = outcome
