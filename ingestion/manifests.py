@@ -391,7 +391,11 @@ class ManifestStore:
 
     def read_metadata(self, batch_id: str) -> CommittedManifest:
         """Verify the committed metadata. Call read_partition before using any selected raw bytes."""
-        return self._verify(batch_id, self._storage.read(_committed_key(batch_id)), verify_payload=False)
+        return self.parse_metadata(batch_id, self._storage.read(_committed_key(batch_id)))
+
+    def parse_metadata(self, batch_id: str, raw: bytes) -> CommittedManifest:
+        """Validate bytes read from the committed key, without reading the referenced raw objects."""
+        return self._verify(_batch_key(batch_id), raw, verify_payload=False)
 
     def read_partition(self, record: PartitionRecord) -> bytes:
         """Verify and return the exact bytes of a partition from a validated manifest."""
