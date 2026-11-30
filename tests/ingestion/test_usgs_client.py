@@ -93,7 +93,7 @@ def make_client(session: FakeSession, clock: FakeClock | None = None, **policy: 
     clock = clock or FakeClock()
     config = IngestionConfig(http=HttpPolicy(**policy)) if policy else IngestionConfig()
     client = USGSClient(
-        session,  # type: ignore[arg-type]
+        session,
         config=config,
         utcnow=clock.utcnow,
         monotonic=clock.monotonic,

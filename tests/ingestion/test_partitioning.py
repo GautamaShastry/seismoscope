@@ -97,7 +97,7 @@ SMALL = IngestionConfig(split_threshold=2, api_limit=3)
 
 
 def make(session: SyntheticCatalogSession, max_mismatch_retries: int = 2) -> Partitioner:
-    client = USGSClient(session, config=SMALL, sleep=lambda _: None, rng=random.Random(0))  # type: ignore[arg-type]
+    client = USGSClient(session, config=SMALL, sleep=lambda _: None, rng=random.Random(0))
     return Partitioner(
         client,
         split_threshold=SMALL.split_threshold,
@@ -350,7 +350,7 @@ class ErrorPropagationTests(unittest.TestCase):
             make(session).extract("backfill", TimeWindow(ms(2024, 1, 1), ms(2024, 2, 1)), bad)
 
     def test_partitioner_config_validation(self) -> None:
-        client = USGSClient(SyntheticCatalogSession([]), config=SMALL)  # type: ignore[arg-type]
+        client = USGSClient(SyntheticCatalogSession([]), config=SMALL)
         for threshold, limit, retries in ((3, 3, 2), (0, 3, 2), (2, 3, -1), (2, 3, 9)):
             with self.subTest(threshold=threshold, limit=limit, retries=retries), self.assertRaises(ConfigError):
                 Partitioner(client, split_threshold=threshold, api_limit=limit, max_mismatch_retries=retries)

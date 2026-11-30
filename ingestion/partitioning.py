@@ -291,7 +291,6 @@ class Partitioner:
         make_filters: FilterFactory,
         *,
         deadline: float | None = None,
-        deadline: Optional[float] = None,
         on_leaf: Callable[[LeafResult], None] | None = None,
     ) -> PartitionedExtraction:
         """Extract ``requested`` as calendar months, split adaptively, in time order.

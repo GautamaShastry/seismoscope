@@ -6,15 +6,16 @@ import json
 import os
 import re
 import stat
+import sys
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
-from typing import Iterator, Mapping
 from uuid import uuid4
 
 from ingestion.storage.base import ObjectExistsError, StorageError, VersionConflictError
 
-if os.name == "nt":
+if sys.platform == "win32":
     import msvcrt
 else:
     import fcntl
@@ -39,9 +40,7 @@ class LocalStorage:
     def _path(self, key: str) -> Path:
         parts = key.split("/")
         if any(
-            not _SEGMENT.fullmatch(part) or part.endswith(".")
-            or PureWindowsPath(part).is_reserved()
-            for part in parts
+            not _SEGMENT.fullmatch(part) or part.endswith(".") or PureWindowsPath(part).is_reserved() for part in parts
         ):
             raise StorageError("invalid storage key")
         path = self._root
@@ -63,16 +62,18 @@ class LocalStorage:
     @contextmanager
     def _staged(self, data: bytes) -> Iterator[Path]:
         self._private.mkdir(parents=True, exist_ok=True)
-        staged = NamedTemporaryFile(dir=self._private, delete=False)
-        path = Path(staged.name)
+        path: Path | None = None
         try:
-            with staged:
+            # delete=False: the closed file is linked/renamed into place by the caller.
+            with NamedTemporaryFile(dir=self._private, delete=False) as staged:
+                path = Path(staged.name)
                 staged.write(data)
                 staged.flush()
                 os.fsync(staged.fileno())
             yield path
         finally:
-            path.unlink(missing_ok=True)
+            if path is not None:
+                path.unlink(missing_ok=True)
 
     def put_once(self, key: str, data: bytes) -> None:
         path = self._path(key)
@@ -125,15 +126,13 @@ class LocalStorage:
         self._private.mkdir(parents=True, exist_ok=True)
         with (self._private / "control.lock").open("a+b") as lock:
             lock.seek(0)
-            if os.name == "nt":
+            if sys.platform == "win32":
                 msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
             else:
                 fcntl.flock(lock, fcntl.LOCK_EX)
             yield  # Closing the handle releases the lock, including on process exit.
 
-    def compare_and_set(
-        self, key: str, expected_version: str | None, document: Mapping[str, object]
-    ) -> str:
+    def compare_and_set(self, key: str, expected_version: str | None, document: Mapping[str, object]) -> str:
         path = self._path(key)
         if not _is_control_document(key):
             raise VersionConflictError(f"key is reserved for immutable objects: {key}")
@@ -141,9 +140,7 @@ class LocalStorage:
             raise StorageError("control document version is reserved")
         version = uuid4().hex
         try:
-            encoded = json.dumps(
-                {**document, "version": version}, sort_keys=True, allow_nan=False
-            ).encode("utf-8")
+            encoded = json.dumps({**document, "version": version}, sort_keys=True, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError):
             raise StorageError("control document is not valid JSON") from None
 
@@ -174,8 +171,7 @@ def _version(raw: bytes) -> str | None:
         document = json.loads(raw)
     except (ValueError, RecursionError):
         return None
-    if isinstance(document, dict) and isinstance(document.get("version"), str):
-        version = document["version"]
-        if re.fullmatch(r"[0-9a-f]{32}", version):
-            return version
+    version = document.get("version") if isinstance(document, dict) else None
+    if isinstance(version, str) and re.fullmatch(r"[0-9a-f]{32}", version):
+        return version
     return None

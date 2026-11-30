@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, TypeGuard
+from typing import Any, Protocol, TypeGuard
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -253,7 +253,23 @@ def parse_retry_after(value: str | None, now: datetime) -> float | None:
     return max(0.0, (when - now).total_seconds())
 
 
-def _session_has_nested_retries(session: requests.Session) -> bool:
+class HttpSession(Protocol):
+    """The part of ``requests.Session`` the client uses; real sessions and test doubles both fit."""
+
+    @property
+    def adapters(self) -> Mapping[str, Any]: ...
+
+    def get(
+        self,
+        url: str,
+        *,
+        params: dict[str, str],
+        timeout: tuple[float, float],
+        headers: dict[str, str],
+    ) -> requests.Response: ...
+
+
+def _session_has_nested_retries(session: HttpSession) -> bool:
     for adapter in session.adapters.values():
         if isinstance(adapter, HTTPAdapter):
             retries = adapter.max_retries
@@ -295,7 +311,7 @@ class USGSClient:
 
     def __init__(
         self,
-        session: requests.Session | None = None,
+        session: HttpSession | None = None,
         *,
         config: IngestionConfig | None = None,
         utcnow: Callable[[], datetime] | None = None,
