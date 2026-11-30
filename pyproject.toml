@@ -21,7 +21,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["ingestion*", "seismoscope_bronze*"]
+include = ["ingestion*", "seismoscope_bronze*", "seismoscope_silver*"]
 
 # ---------------------------------------------------------------------------
 # Ruff: lint + format (replaces flake8/isort/black)
@@ -56,7 +56,7 @@ ignore = [
 "scripts/**" = ["T201"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["ingestion", "seismoscope_bronze", "tests"]
+known-first-party = ["ingestion", "seismoscope_bronze", "seismoscope_silver", "tests"]
 
 # ---------------------------------------------------------------------------
 # Mypy: static types
@@ -65,7 +65,7 @@ known-first-party = ["ingestion", "seismoscope_bronze", "tests"]
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-files = ["ingestion", "seismoscope_bronze", "tests", "scripts"]
+files = ["ingestion", "seismoscope_bronze", "seismoscope_silver", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
 module = "tests.*"
