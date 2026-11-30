@@ -123,13 +123,29 @@ class LocalStorage:
 
     @contextmanager
     def _control_lock(self) -> Iterator[None]:
+        with self._file_lock("control.lock", wait=True):
+            yield
+
+    @contextmanager
+    def coordinator_lock(self) -> Iterator[None]:
+        """Prevent two incremental coordinators from extracting against the same root."""
+        with self._file_lock("coordinator.lock", wait=False):
+            yield
+
+    @contextmanager
+    def _file_lock(self, name: str, *, wait: bool) -> Iterator[None]:
         self._private.mkdir(parents=True, exist_ok=True)
-        with (self._private / "control.lock").open("a+b") as lock:
+        with (self._private / name).open("a+b") as lock:
             lock.seek(0)
-            if sys.platform == "win32":
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-            else:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                if sys.platform == "win32":
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                if wait:
+                    raise
+                raise StorageError("cannot acquire the incremental coordinator lock") from None
             yield  # Closing the handle releases the lock, including on process exit.
 
     def compare_and_set(self, key: str, expected_version: str | None, document: Mapping[str, object]) -> str:

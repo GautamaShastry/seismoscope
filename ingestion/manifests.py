@@ -7,7 +7,8 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import TypedDict, cast
+from functools import partial
+from typing import Literal, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 from ingestion.clients.usgs import MalformedResponseError, sha256_hex, validate_feature_collection
@@ -46,6 +47,22 @@ class Coverage(TypedDict):
     end_exclusive: str
 
 
+DeletionCoverage = Literal["inclusive", "separate", "unresolved"]
+
+
+class IncrementalInputs(TypedDict):
+    base_batch_id: str
+    checkpoint_version: str | None
+    occurrence_watermark: str
+    revision_watermark: str
+    deletion_coverage: DeletionCoverage
+
+
+class StreamCoverage(TypedDict):
+    coverage: Coverage
+    filter_params: dict[str, str]
+
+
 class PartitionRecord(TypedDict):
     partition_id: str
     mode: str
@@ -72,6 +89,8 @@ class _RunHeader(TypedDict):
     source: str
     code_version: str
     partitions: list[PartitionRecord]
+    incremental: NotRequired[IncrementalInputs]
+    streams: NotRequired[dict[str, StreamCoverage]]
 
 
 class CommittedManifest(_RunHeader):
@@ -105,6 +124,8 @@ class ManifestStore:
     ) -> str:
         """Create a progress document before fetching anything and return its batch ID."""
         validate_mode(mode)
+        if mode == "incremental":
+            raise ManifestError("incremental runs require a multi-stream plan")
         if not isinstance(code_version, str) or not code_version.strip():
             raise ManifestError("code_version is required")
         filters = _filters_for(requested, make_filters)
@@ -128,14 +149,102 @@ class ManifestStore:
         )
         return batch_id
 
+    def start_incremental(
+        self,
+        batch_id: str,
+        requested: TimeWindow,
+        streams: Mapping[str, tuple[TimeWindow, FilterFactory]],
+        inputs: IncrementalInputs,
+        *,
+        code_version: str,
+    ) -> None:
+        """Freeze every stream's window and filters in the same progress document."""
+        header: _RunHeader = {
+            "schema_version": SCHEMA_VERSION,
+            "batch_id": batch_id,
+            "mode": "incremental",
+            "started_at": _timestamp(requested.end),
+            "coverage": _coverage(requested),
+            "source": SOURCE,
+            "code_version": code_version,
+            "partitions": [],
+            "incremental": inputs,
+            "streams": {
+                name: {
+                    "coverage": _coverage(window),
+                    "filter_params": normalized_filter_params(_filters_for(window, factory)),
+                }
+                for name, (window, factory) in streams.items()
+            },
+        }
+        _header(header, batch_id, "incremental")
+        self._storage.compare_and_set(
+            _progress_key(batch_id),
+            None,
+            {**header, "status": "in_progress", "pending_partition": None},
+        )
+
+    def incremental_plan(self, batch_id: str) -> _RunHeader:
+        """Read the frozen plan from progress or an already committed manifest."""
+        try:
+            raw = self._storage.read(_committed_key(batch_id))
+        except FileNotFoundError:
+            raw = self._storage.read(_progress_key(batch_id))
+        header, _ = _header(_decode(raw), batch_id, "incremental")
+        return header
+
+    def change_deletion_coverage(self, batch_id: str, deletion: DeletionCoverage) -> None:
+        """Switch an uncommitted plan only if all its saved observations remain in scope."""
+        try:
+            self._storage.read(_committed_key(batch_id))
+        except FileNotFoundError:
+            pass
+        else:
+            raise ManifestError("cannot change deletion coverage of a committed batch")
+        key = _progress_key(batch_id)
+        document = _decode(self._storage.read(key))
+        header, requested = _header(document, batch_id, "incremental")
+        version = document.pop("version", None)
+        if document.get("status") != "in_progress" or not isinstance(version, str) or not version:
+            raise ManifestError("invalid progress state or version")
+        previous = header["streams"]
+        active = {k: v for k, v in previous["revision"]["filter_params"].items() if k != "includedeleted"}
+        layouts: dict[str, StreamCoverage] = {
+            "occurrence": previous["occurrence"],
+            "revision": {
+                "coverage": _coverage(requested),
+                "filter_params": {**active, "includedeleted": "true"} if deletion == "inclusive" else active,
+            },
+        }
+        if deletion == "separate":
+            layouts["deletions"] = {
+                "coverage": _coverage(requested),
+                "filter_params": {**active, "includedeleted": "only"},
+            }
+        saved = list(header["partitions"])
+        pending = document.get("pending_partition")
+        if pending is not None:
+            if not isinstance(pending, dict):
+                raise ManifestError("pending partition must be an object")
+            saved.append(cast(PartitionRecord, pending))
+        for part in saved:
+            name = _partition_stream(part, previous)
+            if layouts.get(name) != previous[name]:
+                raise ManifestError("deletion coverage change would discard saved revision observations")
+        document["incremental"] = {**header["incremental"], "deletion_coverage": deletion}
+        document["streams"] = layouts
+        _header(document, batch_id, "incremental")
+        self._storage.compare_and_set(key, version, document)
+
     def extract(
         self,
         batch_id: str,
         partitioner: Partitioner,
-        make_filters: FilterFactory,
+        make_filters: FilterFactory | None = None,
         *,
         deadline: float | None = None,
         expected_mode: str | None = None,
+        stream_filters: Mapping[str, FilterFactory] | None = None,
     ) -> CommittedManifest:
         """Resume a run, fetching only unverified gaps, then commit and return it."""
         committed_key = _committed_key(batch_id)
@@ -151,17 +260,33 @@ class ManifestStore:
         progress = _decode(self._storage.read(progress_key))
         header, requested = _header(progress, batch_id, expected_mode)
         stored_version = progress.get("version")
-        scope = _string_mapping(progress.get("filter_params"), "filter_params")
         if progress.get("status") != "in_progress" or not isinstance(stored_version, str) or not stored_version:
             raise ManifestError("invalid progress state or version")
         version: str = stored_version
-        if normalized_filter_params(_filters_for(requested, make_filters)) != scope:
-            raise ManifestError("run filters changed since start")
+        if "streams" in header:
+            layouts = header["streams"]
+            factories = stream_filters or {}
+        else:
+            if make_filters is None:
+                raise ManifestError("single-stream extraction requires a filter factory")
+            mode = header["mode"]
+            layouts = {
+                mode: StreamCoverage(
+                    coverage=_coverage(requested),
+                    filter_params=_string_mapping(progress.get("filter_params"), "filter_params"),
+                )
+            }
+            factories = {mode: make_filters}
+        if factories.keys() != layouts.keys():
+            raise ManifestError("extraction stream names differ from the saved plan")
+        for name, layout in layouts.items():
+            params = normalized_filter_params(_filters_for(_window(layout["coverage"]), factories[name]))
+            if params != layout["filter_params"]:
+                raise ManifestError("run filters changed since start")
 
         progress_fields = {key: value for key, value in progress.items() if key != "version"}
         parts = header["partitions"]
-        mode = header["mode"]
-        gaps = self._check_parts(batch_id, mode, requested, parts, scope)
+        gaps = self._check_streams(batch_id, layouts, parts)
 
         def checkpoint(pending: PartitionRecord | None) -> None:
             nonlocal version
@@ -181,8 +306,9 @@ class ManifestStore:
             if not isinstance(pending, dict):
                 raise ManifestError("pending partition must be an object")
             pending_record = cast(PartitionRecord, pending)
-            window = _partition_window(pending_record, batch_id, mode, scope)
-            if not any(gap.start_ms <= window.start_ms < window.end_ms <= gap.end_ms for gap in gaps):
+            name = _partition_stream(pending_record, layouts)
+            window = _partition_window(pending_record, batch_id, name, layouts[name]["filter_params"])
+            if not any(gap.start_ms <= window.start_ms < window.end_ms <= gap.end_ms for gap in gaps[name]):
                 raise ManifestError("pending partition is outside the unfilled coverage")
             try:
                 raw = self._storage.read(pending_record["path"])
@@ -193,17 +319,11 @@ class ManifestStore:
                 _check_payload(pending_record, raw)
                 parts.append(pending_record)
                 checkpoint(None)
-                gaps = self._check_parts(batch_id, mode, requested, parts, scope)
-
-        def checked_filters(start: datetime, end: datetime) -> QueryFilters:
-            filters = make_filters(start, end)
-            if normalized_filter_params(filters) != scope:
-                raise ManifestError("partition filters differ from the run filters")
-            return filters
+                gaps = self._check_streams(batch_id, layouts, parts)
 
         def save_leaf(leaf: LeafResult) -> None:
             record = _record(batch_id, leaf)
-            _partition_window(record, batch_id, mode, scope)
+            _partition_window(record, batch_id, leaf.mode, layouts[leaf.mode]["filter_params"])
             raw = leaf.query.raw_bytes
             _check_payload(record, raw)
             # Persist provenance before the raw write so a restart can finish the
@@ -218,18 +338,14 @@ class ManifestStore:
             # A competing resume loses the CAS and can retry from saved progress.
             checkpoint(None)
 
-        for gap in gaps:
-            for month in month_windows(gap):
-                partitioner.extract(
-                    mode,
-                    month,
-                    checked_filters,
-                    deadline=deadline,
-                    on_leaf=save_leaf,
-                )
+        for name, missing in gaps.items():
+            checked_filters = partial(_checked_filters, factory=factories[name], scope=layouts[name]["filter_params"])
+            for gap in missing:
+                for month in month_windows(gap):
+                    partitioner.extract(name, month, checked_filters, deadline=deadline, on_leaf=save_leaf)
 
-        parts.sort(key=lambda part: part["coverage"]["start_inclusive"])
-        if self._check_parts(batch_id, mode, requested, parts, scope):
+        parts.sort(key=lambda part: (part["mode"], part["coverage"]["start_inclusive"]))
+        if any(self._check_streams(batch_id, layouts, parts).values()):
             raise ManifestError("cannot commit a run with incomplete coverage")
         committed_at = _timestamp(self._clock())
         if _parse_time(committed_at) < _parse_time(header["started_at"]):
@@ -286,13 +402,37 @@ class ManifestStore:
         if _parse_time(document.get("committed_at")) < _parse_time(header["started_at"]):
             raise ManifestError("commit time precedes the start of the run")
         parts = header["partitions"]
-        if self._check_parts(batch_id, header["mode"], requested, parts):
+        if "streams" in header:
+            incomplete = any(self._check_streams(batch_id, header["streams"], parts).values())
+        else:
+            incomplete = bool(self._check_parts(batch_id, header["mode"], requested, parts))
+        if incomplete:
             raise ManifestError("manifest coverage is incomplete")
         if _integer(document.get("raw_record_count"), "raw_record_count") != sum(
             part["feature_count"] for part in parts
         ):
             raise ManifestError("raw_record_count does not match the partition counts")
         return cast(CommittedManifest, document)
+
+    def _check_streams(
+        self,
+        batch_id: str,
+        layouts: Mapping[str, StreamCoverage],
+        parts: list[PartitionRecord],
+    ) -> dict[str, list[TimeWindow]]:
+        grouped: dict[str, list[PartitionRecord]] = {name: [] for name in layouts}
+        for part in parts:
+            grouped[_partition_stream(part, layouts)].append(part)
+        return {
+            name: self._check_parts(
+                batch_id,
+                name,
+                _window(layout["coverage"]),
+                grouped[name],
+                layout["filter_params"],
+            )
+            for name, layout in layouts.items()
+        }
 
     def _check_parts(
         self,
@@ -378,6 +518,19 @@ def _filters_for(window: TimeWindow, make_filters: FilterFactory) -> QueryFilter
     return filters
 
 
+def _checked_filters(
+    start: datetime,
+    end: datetime,
+    *,
+    factory: FilterFactory,
+    scope: Mapping[str, str],
+) -> QueryFilters:
+    filters = factory(start, end)
+    if normalized_filter_params(filters) != scope:
+        raise ManifestError("partition filters differ from the run filters")
+    return filters
+
+
 def _scope(query_params: Mapping[str, str]) -> dict[str, str]:
     return {key: value for key, value in query_params.items() if key not in _QUERY_CONTROLS}
 
@@ -415,7 +568,7 @@ def _header(
     parts = document.get("partitions")
     if not isinstance(parts, list) or any(not isinstance(part, dict) for part in parts):
         raise ManifestError("partitions must be a list of objects")
-    return {
+    header: _RunHeader = {
         "schema_version": SCHEMA_VERSION,
         "batch_id": batch_id,
         "mode": mode,
@@ -424,7 +577,73 @@ def _header(
         "code_version": code_version,
         "coverage": _coverage(window),
         "partitions": cast(list[PartitionRecord], parts),
-    }, window
+    }
+    if mode == "incremental":
+        inputs, streams = _incremental_layout(document, window)
+        header["incremental"] = inputs
+        header["streams"] = streams
+    elif "incremental" in document or "streams" in document:
+        raise ManifestError("stream metadata requires incremental mode")
+    return header, window
+
+
+def _incremental_layout(
+    document: Mapping[str, object],
+    requested: TimeWindow,
+) -> tuple[IncrementalInputs, dict[str, StreamCoverage]]:
+    inputs = document.get("incremental")
+    streams = document.get("streams")
+    if not isinstance(inputs, dict) or not isinstance(streams, dict):
+        raise ManifestError("incremental manifest requires stream and checkpoint metadata")
+    deletion = inputs.get("deletion_coverage")
+    if deletion not in ("inclusive", "separate", "unresolved"):
+        raise ManifestError("invalid deletion coverage")
+    base_id = inputs.get("base_batch_id")
+    version = inputs.get("checkpoint_version")
+    if not isinstance(base_id, str) or not _BATCH_ID.fullmatch(base_id):
+        raise ManifestError("invalid incremental base batch ID")
+    if "checkpoint_version" not in inputs or (version is not None and (not isinstance(version, str) or not version)):
+        raise ManifestError("invalid input checkpoint version")
+    occurrence_watermark = _parse_time(inputs.get("occurrence_watermark"))
+    revision_watermark = _parse_time(inputs.get("revision_watermark"))
+    if max(occurrence_watermark, revision_watermark) >= requested.end:
+        raise ManifestError("incremental cutoff must advance both input watermarks")
+    if _parse_time(document.get("started_at")) != requested.end:
+        raise ManifestError("incremental cutoff must match the frozen run start")
+    names = ("occurrence", "revision", "deletions") if deletion == "separate" else ("occurrence", "revision")
+    if streams.keys() != set(names):
+        raise ManifestError("missing or unexpected required incremental streams")
+    result: dict[str, StreamCoverage] = {}
+    for name in names:
+        stream = streams[name]
+        if not isinstance(stream, dict):
+            raise ManifestError("invalid stream metadata")
+        window = _window(stream.get("coverage"))
+        if window.end != requested.end or window.start < requested.start:
+            raise ManifestError("stream coverage exceeds the incremental batch bounds")
+        scope = _string_mapping(stream.get("filter_params"), "filter_params")
+        if name == "occurrence":
+            if window.start > occurrence_watermark:
+                raise ManifestError("occurrence stream omits part of its watermark interval")
+            if not {"minmagnitude", "eventtype"} <= scope.keys() or {"updatedafter", "includedeleted"} & scope.keys():
+                raise ManifestError("invalid occurrence stream filters")
+        else:
+            expected = "only" if name == "deletions" else ("true" if deletion == "inclusive" else None)
+            if window != requested or scope.get("includedeleted") != expected:
+                raise ManifestError("revision stream does not match occurrence bounds or deletion policy")
+            if {"minmagnitude", "eventtype"} & scope.keys() or "updatedafter" not in scope:
+                raise ManifestError("revision stream must use updatedafter without magnitude or type filters")
+            if _parse_time(scope["updatedafter"] + "Z") > revision_watermark:
+                raise ManifestError("revision query starts after the saved watermark")
+        result[name] = {"coverage": _coverage(window), "filter_params": scope}
+    return cast(IncrementalInputs, inputs), result
+
+
+def _partition_stream(record: PartitionRecord, layouts: Mapping[str, StreamCoverage]) -> str:
+    name = record.get("mode")
+    if not isinstance(name, str) or name not in layouts:
+        raise ManifestError("partition names an unknown stream")
+    return name
 
 
 def _string_mapping(value: object, field: str) -> dict[str, str]:
