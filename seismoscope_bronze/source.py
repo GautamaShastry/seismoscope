@@ -61,16 +61,20 @@ class Snapshot(NamedTuple):
     audit: Audit
 
 
-def read_snapshot(storage: Storage, manifest_uri: str) -> Snapshot:
+def read_snapshot(storage: Storage, manifest_uri: str, *, expected_manifest_sha256: str | None = None) -> Snapshot:
     """Verify all referenced input before returning a batch staged for Bronze."""
     standard = _STANDARD.fullmatch(manifest_uri)
     report = _REPORT.fullmatch(manifest_uri)
-    try:
-        if report is not None:
-            return _reconciliation(storage, manifest_uri, storage.read(manifest_uri), report[1], report[2])
-        if standard is not None:
-            return _standard(storage, manifest_uri, storage.read(manifest_uri), standard[1])
+    match = standard or report
+    if match is None:
         raise BronzeError("expected a relative committed manifest URI")
+    try:
+        raw = storage.read(manifest_uri)
+        if expected_manifest_sha256 is not None and sha256_hex(raw) != expected_manifest_sha256:
+            raise BronzeError("committed manifest differs from its expected digest")
+        if report is not None:
+            return _reconciliation(storage, manifest_uri, raw, report[1], report[2])
+        return _standard(storage, manifest_uri, raw, match[1])
     except (FileNotFoundError, StorageError):
         raise BronzeError("committed manifest or referenced object is missing or inaccessible") from None
     except (ManifestError, ReconciliationError, MalformedResponseError, ValueError, RecursionError):
