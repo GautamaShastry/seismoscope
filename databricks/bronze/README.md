@@ -40,4 +40,4 @@ Standard snapshots use the manifest batch ID as the run ID. Reconciliation repor
 
 Advance downstream processing only for runs with a matching complete `ingestion_audit` row. The loader inserts observations, compares their contents and multiplicity with the verified source, then inserts the audit. An interruption between the two Delta transactions can leave rows awaiting audit. Re-running the same committed manifest checks existing rows and completes a recoverable write. A conflicting audit, duplicate row, or incomplete audited run raises an error.
 
-The loader stages a full batch in driver memory. Keep Free Edition validation batches small and preserve immutable source paths between retries. Local tests exercise the replay and rejection paths. A real Databricks Delta run remains pending.
+The loader stages a full batch in driver memory. Keep Free Edition validation batches small and preserve immutable source paths between retries. Local tests exercise replay and rejection. The [Free Edition smoke run](../../tickets/evidence/DBX-003.md#databricks-free-edition-smoke) verified a Delta write and replay with one synthetic observation.

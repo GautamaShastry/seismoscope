@@ -17,7 +17,9 @@ The H3 grid covers the full study rectangle, including cells without events. Cla
 
 ## Run one candidate release
 
-Build the wheelhouse with the pinned geospatial extra using `python -m pip wheel ".[geo]" --wheel-dir PATH_TO_WHEELHOUSE`. Install the uploaded wheel from the private volume using the [Bronze runbook](../bronze/README.md) with `seismoscope[geo]==0.1.0`. The notebook reads the private Silver table and reference volume and creates, reads, and modifies tables in the prepared `gold` schema.
+Check the target notebook with `platform.python_version()` and `platform.machine()` before preparing wheels. The geospatial extra includes compiled packages, so their wheels must match the notebook's Python version, OS, and CPU. On a matching build host, run `python -m pip wheel ".[geo]" --wheel-dir PATH_TO_WHEELHOUSE`. From a different platform, build the project wheel with `--no-deps` and download the dependencies with `pip download --only-binary=:all:` and the target platform and Python flags. The Free Edition smoke workspace reported Linux ARM64 and Python 3.11.10.
+
+Install the uploaded wheel from the private volume using the [Bronze runbook](../bronze/README.md) with `seismoscope[geo]==0.1.0`. The notebook reads the private Silver table and reference volume and creates, reads, and modifies tables in the prepared `gold` schema.
 
 ```python
 from datetime import date
