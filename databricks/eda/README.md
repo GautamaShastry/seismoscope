@@ -1,0 +1,17 @@
+# Development catalog profile
+
+Run EDA against committed occurrence backfills copied to a private local snapshot root. Install the project with the `geo` extra and use the pinned [Gold reference archives](../gold/README.md#reference-inputs).
+
+```powershell
+python -m seismoscope_eda --snapshot-root data/eda22 --batch-id 2585994e951c40569d16c0c15287c537 --reference-root data/reference/dbx-003 --output data/eda22/profile.json
+```
+
+Replace the example batch with an available committed development batch. Repeat `--batch-id` for additional verified windows. The profiler checks every manifest's dates and frozen occurrence filters before reading the raw files. It rejects acquisition outside January 1, 2000 through December 31, 2022 UTC. Report versioning includes the manifest digests, Silver digest, Gold release IDs, and geography versions. Retain the JSON and its sources in private storage.
+
+The profiler uses the existing Bronze verification, Silver projection, and Gold builder. It reports acquisition spans, monthly full UTC days fetched and event counts, magnitude bands and missingness, observed revision history and rejection counts, county counts, and cell-level coverage for H3 resolutions 3–5. It compares all candidates against the same active Silver population.
+
+Sample counts cover M4+ and M5+ with 7-, 30-, and 365-day label horizons. One issue date occurs at each eligible UTC midnight. The full label interval `(issue, issue + horizon]` must fit inside one continuous verified acquisition span and the same development split. Every eligible grid cell appears, including cells with no recorded events. An unavailable issue date contributes to neither class. A recorded negative means the profiled catalog contains no qualifying record in that cell and interval. Overlapping horizons and nearby cells create dependent observations.
+
+Acquisition coverage certifies what was fetched. Detection completeness, the effect of unresolved record errors on labels, and seasonal or spatial stability need separate evidence. A single occurrence backfill provides limited evidence about catalog revisions. The report leaves the selected resolution and completeness magnitude unset until the development study and human review.
+
+See the [evaluation proposal](../../specs/evidence/eda-001-evaluation-proposal.md) and [pilot evidence](../../tickets/evidence/EDA-001.md).
