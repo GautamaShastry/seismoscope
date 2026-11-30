@@ -9,7 +9,7 @@ description = "SeismoScope: California-region earthquake analytics and experimen
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
 dependencies = [
-    "requests==2.32.3",
+    "requests==2.33.0",
 ]
 
 [project.optional-dependencies]
