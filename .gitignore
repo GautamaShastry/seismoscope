@@ -16,6 +16,7 @@ htmlcov/
 data/
 control/
 landing/
+.storage-private/
 
 # Local credentials and environment
 .env
