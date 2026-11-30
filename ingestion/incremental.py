@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from functools import partial
@@ -18,6 +18,7 @@ from ingestion.partitioning import EventClient, FilterFactory, Partitioner, Time
 from ingestion.storage.base import Storage, VersionConflictError
 
 CHECKPOINT_KEY = "control/checkpoint.json"
+DISPATCH_COMPLETED_PREFIX = "control/dispatch/completed"
 _CUTOVER_KEY = "control/incremental/cutover.json"
 
 
@@ -29,7 +30,7 @@ class CoordinatedStorage(Storage, Protocol):
     def coordinator_lock(self) -> AbstractContextManager[None]: ...
 
 
-class _Checkpoint(TypedDict):
+class Checkpoint(TypedDict):
     version: str
     last_batch_id: str
     occurrence_watermark: str
@@ -66,7 +67,7 @@ class IncrementalCoordinator:
         """Start, resume, or replay the next batch while holding the coordinator lock."""
         with self._storage.coordinator_lock():
             self._check_deadline(deadline)
-            checkpoint = self._checkpoint()
+            checkpoint = read_checkpoint(self._storage)
             if checkpoint is None:
                 inputs = self._cutover_inputs(backfill_batch_id)
             else:
@@ -125,28 +126,7 @@ class IncrementalCoordinator:
         if deadline is not None and self._monotonic() >= deadline:
             raise IncrementalError("incremental deadline reached; retry to recover the saved batch")
 
-    def _checkpoint(self) -> _Checkpoint | None:
-        try:
-            raw = self._storage.read(CHECKPOINT_KEY)
-        except FileNotFoundError:
-            return None
-        try:
-            doc = json.loads(raw)
-        except (ValueError, RecursionError):
-            raise IncrementalError("invalid checkpoint JSON") from None
-        if not isinstance(doc, dict) or not isinstance(doc.get("pending_dispatch"), bool):
-            raise IncrementalError("invalid incremental checkpoint")
-        batch_id = doc.get("last_batch_id")
-        version = doc.get("version")
-        if not isinstance(batch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", batch_id):
-            raise IncrementalError("invalid checkpoint batch ID")
-        if doc.get("manifest_uri") != _committed_uri(batch_id) or not isinstance(version, str) or not version:
-            raise IncrementalError("invalid checkpoint manifest URI or version")
-        _time(doc.get("occurrence_watermark"))
-        _time(doc.get("revision_watermark"))
-        return cast(_Checkpoint, doc)
-
-    def _checkpoint_manifest(self, checkpoint: _Checkpoint) -> CommittedManifest:
+    def _checkpoint_manifest(self, checkpoint: Checkpoint) -> CommittedManifest:
         manifest = self._runs.verify(checkpoint["last_batch_id"])
         if (
             manifest["mode"] != "incremental"
@@ -167,7 +147,7 @@ class IncrementalCoordinator:
 
     def _pending(
         self,
-        checkpoint: _Checkpoint,
+        checkpoint: Checkpoint,
         manifest: CommittedManifest,
         backfill_batch_id: str | None,
         deadline: float | None,
@@ -267,7 +247,53 @@ class IncrementalCoordinator:
         return filters
 
 
-def _checkpoint_inputs(checkpoint: _Checkpoint) -> IncrementalInputs:
+def read_checkpoint(storage: Storage) -> Checkpoint | None:
+    """Read and validate the shared incremental checkpoint without changing it."""
+    try:
+        raw = storage.read(CHECKPOINT_KEY)
+    except FileNotFoundError:
+        return None
+    try:
+        doc = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise IncrementalError("invalid checkpoint JSON") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("pending_dispatch"), bool):
+        raise IncrementalError("invalid incremental checkpoint")
+    batch_id = doc.get("last_batch_id")
+    version = doc.get("version")
+    if not isinstance(batch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", batch_id):
+        raise IncrementalError("invalid checkpoint batch ID")
+    if doc.get("manifest_uri") != _committed_uri(batch_id) or not isinstance(version, str) or not version:
+        raise IncrementalError("invalid checkpoint manifest URI or version")
+    _time(doc.get("occurrence_watermark"))
+    _time(doc.get("revision_watermark"))
+    if "dispatch_status" in doc:
+        status = doc["dispatch_status"]
+        if not isinstance(status, str) or doc["pending_dispatch"] == (status == "succeeded"):
+            raise IncrementalError("dispatch status conflicts with the pending checkpoint flag")
+        if not doc["pending_dispatch"]:
+            _check_dispatch_receipt(storage, batch_id, doc)
+    return cast(Checkpoint, doc)
+
+
+def _check_dispatch_receipt(storage: Storage, batch_id: str, checkpoint: Mapping[str, object]) -> None:
+    try:
+        receipt = json.loads(storage.read(f"{DISPATCH_COMPLETED_PREFIX}/{batch_id}.json"))
+    except (FileNotFoundError, ValueError, RecursionError):
+        raise IncrementalError("acknowledged dispatch is missing valid completion evidence") from None
+    fields = ("manifest_uri", "dispatch_status", "dispatch_token", "job_run_id", "repair_attempts", "repair_token")
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("batch_id") != batch_id
+        or receipt.get("pending_dispatch") is not False
+        or any(receipt.get(key) != checkpoint.get(key) for key in fields)
+        or not receipt.get("job_run_id")
+        or not receipt.get("dispatch_token")
+    ):
+        raise IncrementalError("dispatch completion evidence does not match its checkpoint")
+
+
+def _checkpoint_inputs(checkpoint: Checkpoint) -> IncrementalInputs:
     return {
         "base_batch_id": checkpoint["last_batch_id"],
         "checkpoint_version": checkpoint["version"],
