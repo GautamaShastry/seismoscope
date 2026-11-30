@@ -10,12 +10,14 @@ import re
 import sys
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ingestion.backfill import extract_backfill, start_backfill
 from ingestion.clients.usgs import USGSClient, USGSClientError
 from ingestion.config import ConfigError, IngestionConfig
+from ingestion.dispatch import DispatchCoordinator, DispatchError, LocalDispatcher
 from ingestion.incremental import IncrementalCoordinator, IncrementalError
 from ingestion.manifests import CommittedManifest, ManifestError, ManifestStore
 from ingestion.partitioning import PartitionError
@@ -69,10 +71,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     reconcile = commands.add_parser("reconcile", help="compare weekly catalog IDs and preserve discrepancies")
     reconcile.add_argument("--baseline-batch-id", help="verified source batch (defaults to the daily checkpoint)")
     reconcile.add_argument("--code-version", help="code identifier (defaults to a SHA-256 of the ingestion sources)")
+    dispatch = commands.add_parser("dispatch", help="recover committed incremental work with the local mock dispatcher")
+    dispatch.add_argument("--batch-id", help="current batch or previously completed batch to inspect")
+    dispatch.add_argument("--repair", action="store_true", help="authorize a retry or repair of a confirmed failure")
     verify = commands.add_parser("verify", help="verify a committed batch offline")
     for command in (resume, verify):
         command.add_argument("--batch-id", required=True)
-    for command in (backfill, resume, incremental, reconcile, verify):
+    for command in (backfill, resume, incremental, reconcile, dispatch, verify):
         command.add_argument(
             "--output", type=Path, default=Path("data/raw"), help="local storage root (default: data/raw)"
         )
@@ -136,6 +141,15 @@ def main(
         if args.command == "verify":
             _print_summary(runs.verify(args.batch_id))
             return 0
+        if args.command == "dispatch":
+            state = DispatchCoordinator(storage, LocalDispatcher(storage)).run(
+                batch_id=args.batch_id,
+                repair=args.repair,
+            )
+            sys.stdout.write(json.dumps(asdict(state), sort_keys=True) + "\n")
+            return int(
+                state.dispatch_status in {"failed", "rejected", "submission_unknown", "poll_unknown", "repair_unknown"}
+            )
         deadline = timer() + args.timeout_seconds
         config = IngestionConfig()
         if args.command == "reconcile":
@@ -199,6 +213,7 @@ def main(
         return 1
     except (
         ConfigError,
+        DispatchError,
         IncrementalError,
         ManifestError,
         PartitionError,

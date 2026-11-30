@@ -9,8 +9,8 @@ Human acceptance is required before starting dependent work. Initial prototype i
 | ING-003 | Immutable local storage and manifests | READY FOR REVIEW | `tickets/evidence/ING-003.md`: local filesystem and mocked-source tests cover interruption, resume, corruption, and concurrent writes |
 | ING-004 | Historical backfill CLI | ACCEPTED (PR #7 merged; user directed work to ING-005) | `tickets/evidence/ING-004.md`: 7 new local tests pass, live one-day and one-month CLI samples verified; full historical run pending |
 | ING-005 | Dual-watermark incremental ingestion | ACCEPTED (PR #8 merged; user directed work to ING-006) | `tickets/evidence/ING-005.md`: 13 new local tests pass, quality gate passes, bounded USGS GeoJSON probe returned deleted records |
-| ING-006 | Catalog reconciliation | READY FOR REVIEW | `tickets/evidence/ING-006.md`: 9 new local tests pass, quality gate passes, bounded exact USGS lookup confirms documented deletion behavior |
-| ING-007 | Durable downstream dispatch | NOT STARTED | — |
+| ING-006 | Catalog reconciliation | ACCEPTED (PR #9 merged) | `tickets/evidence/ING-006.md`: 9 new local tests pass, quality gate passes, bounded exact USGS lookup confirms documented deletion behavior |
+| ING-007 | Durable downstream dispatch | READY FOR REVIEW | `tickets/evidence/ING-007.md`: 10 dispatch tests pass; verified checkpoint recovery, token reuse, active-job gating, and explicit repair |
 | DBX-001 | Bronze Delta observations | NOT STARTED | — |
 | DBX-002 | Silver canonical events and history | NOT STARTED | — |
 | DBX-003 | Geospatial dimensions and Gold analytics | NOT STARTED | — |
