@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TypedDict, cast
@@ -34,6 +35,10 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 class ManifestError(Exception):
     """A run, partition record, or stored object failed verification."""
+
+
+class RunDeadlineExceededError(ManifestError):
+    """The extraction session exhausted its time budget."""
 
 
 class Coverage(TypedDict):
@@ -83,9 +88,11 @@ class ManifestStore:
         storage: Storage,
         *,
         clock: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] | None = None,
     ) -> None:
         self._storage = storage
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._monotonic = monotonic or time.monotonic
 
     def start(
         self,
@@ -94,6 +101,7 @@ class ManifestStore:
         make_filters: FilterFactory,
         *,
         code_version: str,
+        started_at: datetime | None = None,
     ) -> str:
         """Create a progress document before fetching anything and return its batch ID."""
         validate_mode(mode)
@@ -109,7 +117,7 @@ class ManifestStore:
                 "batch_id": batch_id,
                 "mode": mode,
                 "status": "in_progress",
-                "started_at": _timestamp(self._clock()),
+                "started_at": _timestamp(started_at if started_at is not None else self._clock()),
                 "coverage": _coverage(requested),
                 "source": SOURCE,
                 "code_version": code_version,
@@ -127,6 +135,7 @@ class ManifestStore:
         make_filters: FilterFactory,
         *,
         deadline: float | None = None,
+        expected_mode: str | None = None,
     ) -> CommittedManifest:
         """Resume a run, fetching only unverified gaps, then commit and return it."""
         committed_key = _committed_key(batch_id)
@@ -135,11 +144,12 @@ class ManifestStore:
         except FileNotFoundError:
             pass
         else:
-            return self._verify(batch_id, committed)
+            return self._verify_for_resume(batch_id, committed, expected_mode, deadline)
 
+        self._check_deadline(deadline)
         progress_key = _progress_key(batch_id)
         progress = _decode(self._storage.read(progress_key))
-        header, requested = _header(progress, batch_id)
+        header, requested = _header(progress, batch_id, expected_mode)
         stored_version = progress.get("version")
         scope = _string_mapping(progress.get("filter_params"), "filter_params")
         if progress.get("status") != "in_progress" or not isinstance(stored_version, str) or not stored_version:
@@ -155,6 +165,7 @@ class ManifestStore:
 
         def checkpoint(pending: PartitionRecord | None) -> None:
             nonlocal version
+            self._check_deadline(deadline)
             version = self._storage.compare_and_set(
                 progress_key,
                 version,
@@ -198,6 +209,7 @@ class ManifestStore:
             # Persist provenance before the raw write so a restart can finish the
             # checkpoint without querying an already published leaf.
             checkpoint(record)
+            self._check_deadline(deadline)
             try:
                 self._storage.put_once(record["path"], raw)
             except ObjectExistsError:
@@ -230,18 +242,45 @@ class ManifestStore:
         }
         try:
             data = json.dumps(manifest, sort_keys=True, allow_nan=False).encode("utf-8")
+            self._check_deadline(deadline)
             self._storage.put_once(committed_key, data)
         except ObjectExistsError:
-            return self.verify(batch_id)
+            return self._verify_for_resume(
+                batch_id,
+                self._storage.read(committed_key),
+                expected_mode,
+                deadline,
+            )
+        return manifest
+
+    def _check_deadline(self, deadline: float | None) -> None:
+        if deadline is not None and self._monotonic() >= deadline:
+            raise RunDeadlineExceededError("execution deadline reached; resume the saved batch")
+
+    def _verify_for_resume(
+        self,
+        batch_id: str,
+        raw: bytes,
+        expected_mode: str | None,
+        deadline: float | None,
+    ) -> CommittedManifest:
+        self._check_deadline(deadline)
+        manifest = self._verify(batch_id, raw, expected_mode)
+        self._check_deadline(deadline)
         return manifest
 
     def verify(self, batch_id: str) -> CommittedManifest:
         """Read committed evidence, checking the schema, coverage, and raw bytes."""
         return self._verify(batch_id, self._storage.read(_committed_key(batch_id)))
 
-    def _verify(self, batch_id: str, raw: bytes) -> CommittedManifest:
+    def _verify(
+        self,
+        batch_id: str,
+        raw: bytes,
+        expected_mode: str | None = None,
+    ) -> CommittedManifest:
         document = _decode(raw)
-        header, requested = _header(document, batch_id)
+        header, requested = _header(document, batch_id, expected_mode)
         if document.get("status") != "complete":
             raise ManifestError("manifest status must be complete")
         if _parse_time(document.get("committed_at")) < _parse_time(header["started_at"]):
@@ -353,7 +392,11 @@ def _decode(raw: bytes) -> dict[str, object]:
     return document
 
 
-def _header(document: Mapping[str, object], batch_id: str) -> tuple[_RunHeader, TimeWindow]:
+def _header(
+    document: Mapping[str, object],
+    batch_id: str,
+    expected_mode: str | None = None,
+) -> tuple[_RunHeader, TimeWindow]:
     if document.get("schema_version") != SCHEMA_VERSION or document.get("source") != SOURCE:
         raise ManifestError("unsupported run schema or source")
     if document.get("batch_id") != batch_id:
@@ -361,6 +404,8 @@ def _header(document: Mapping[str, object], batch_id: str) -> tuple[_RunHeader, 
     mode, code_version = document.get("mode"), document.get("code_version")
     if not isinstance(mode, str) or not isinstance(code_version, str) or not code_version.strip():
         raise ManifestError("invalid mode or code version")
+    if expected_mode is not None and mode != expected_mode:
+        raise ManifestError(f"batch mode does not match {expected_mode}")
     try:
         validate_mode(mode)
     except ConfigError:

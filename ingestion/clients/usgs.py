@@ -451,6 +451,14 @@ class USGSClient:
                 status = response.status_code
                 if status in SUCCESS_STATUSES:
                     raw = response.content  # exact entity body; never re-serialized
+                    if self._monotonic() >= effective_deadline:
+                        response.close()
+                        raise DeadlineExceededError(
+                            "deadline reached before accepting response",
+                            endpoint=endpoint,
+                            status=status,
+                            attempts=attempt,
+                        )
                     return _Fetched(
                         status=status,
                         raw_bytes=raw,
