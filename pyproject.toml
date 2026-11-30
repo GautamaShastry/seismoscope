@@ -13,15 +13,23 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+geo = [
+    "h3==4.3.1",
+    "pyproj==3.7.1",
+    "pyshp==3.0.3",
+    "shapely==2.1.2",
+]
 # Development-only tooling; pinned so local, agent and CI checks agree.
 dev = [
     "ruff==0.17.6",
     "mypy==2.4.1",
+    "seismoscope[geo]",
     "types-requests==2.33.0.20261030",
+    "types-shapely==2.1.0.20261030",
 ]
 
 [tool.setuptools.packages.find]
-include = ["ingestion*", "seismoscope_bronze*", "seismoscope_silver*"]
+include = ["ingestion*", "seismoscope_bronze*", "seismoscope_silver*", "seismoscope_gold*"]
 
 # ---------------------------------------------------------------------------
 # Ruff: lint + format (replaces flake8/isort/black)
@@ -56,7 +64,7 @@ ignore = [
 "scripts/**" = ["T201"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["ingestion", "seismoscope_bronze", "seismoscope_silver", "tests"]
+known-first-party = ["ingestion", "seismoscope_bronze", "seismoscope_silver", "seismoscope_gold", "tests"]
 
 # ---------------------------------------------------------------------------
 # Mypy: static types
@@ -65,7 +73,7 @@ known-first-party = ["ingestion", "seismoscope_bronze", "seismoscope_silver", "t
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-files = ["ingestion", "seismoscope_bronze", "seismoscope_silver", "tests", "scripts"]
+files = ["ingestion", "seismoscope_bronze", "seismoscope_silver", "seismoscope_gold", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
 module = "tests.*"
