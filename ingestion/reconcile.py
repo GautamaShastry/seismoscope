@@ -25,7 +25,7 @@ from ingestion.config import IngestionConfig, historical_filters, require_utc
 from ingestion.incremental import CHECKPOINT_KEY, CoordinatedStorage
 from ingestion.manifests import CommittedManifest, Coverage, ManifestStore
 from ingestion.partitioning import Partitioner, TimeWindow, month_windows, normalized_filter_params
-from ingestion.storage.base import ObjectExistsError
+from ingestion.storage.base import ObjectExistsError, Storage
 
 _REPORT_PREFIX = "control/reconciliation/committed"
 _PLAN_PREFIX = "control/reconciliation/plans"
@@ -493,7 +493,7 @@ class CatalogReconciler:
             raise ReconciliationError("invalid saved lookup metadata")
         lookup = _Lookup(error=cast(_LookupError | None, error))
         for entry in entries:
-            raw = self._verify_detail(run_id, event_id, entry)
+            raw = verify_detail(self._storage, run_id, event_id, entry)
             lookup.details.append(entry)
             if entry["http_status"] == 409 and "includedeleted" not in entry["query_params"]:
                 lookup.deleted_by_status = True
@@ -665,34 +665,39 @@ class CatalogReconciler:
             raise ReconciliationError("committed scan missing counts do not match its discrepancies")
         return cast(ReconciliationReport, report)
 
-    def _verify_detail(self, run_id: str, event_id: object, entry: object) -> bytes:
-        if not isinstance(entry, dict) or not is_event_id(event_id):
-            raise ReconciliationError("invalid lookup evidence metadata")
-        params = entry.get("query_params")
-        digest, status = entry.get("sha256"), entry.get("http_status")
-        if (
-            params
-            not in (
-                {"eventid": event_id, "format": "geojson"},
-                {"eventid": event_id, "format": "geojson", "includedeleted": "true"},
-            )
-            or not isinstance(digest, str)
-            or len(digest) != 64
-            or status not in (200, 204, 404, 409)
-        ):
-            raise ReconciliationError("invalid exact lookup provenance")
-        path = _detail_key(run_id, params, digest, status)
-        if entry.get("path") != path:
-            raise ReconciliationError("invalid exact lookup evidence path")
-        try:
-            raw = self._storage.read(path)
-        except FileNotFoundError:
-            raise ReconciliationError("missing exact lookup evidence") from None
-        if entry.get("bytes") != len(raw) or sha256_hex(raw) != digest:
-            raise ReconciliationError("corrupt exact lookup evidence")
-        if entry.get("feature_count") != int(status == 200):
-            raise ReconciliationError("invalid exact lookup observation count")
-        return raw
+
+def verify_detail(storage: Storage, run_id: str, event_id: object, entry: object) -> bytes:
+    """Read the verified bytes for an exact lookup referenced by a reconciliation report."""
+    if not isinstance(entry, dict) or not is_event_id(event_id):
+        raise ReconciliationError("invalid lookup evidence metadata")
+    params = entry.get("query_params")
+    digest, status = entry.get("sha256"), entry.get("http_status")
+    if (
+        params
+        not in (
+            {"eventid": event_id, "format": "geojson"},
+            {"eventid": event_id, "format": "geojson", "includedeleted": "true"},
+        )
+        or not isinstance(digest, str)
+        or len(digest) != 64
+        or type(status) is not int
+        or status not in (200, 204, 404, 409)
+    ):
+        raise ReconciliationError("invalid exact lookup provenance")
+    path = _detail_key(run_id, params, digest, status)
+    if entry.get("path") != path:
+        raise ReconciliationError("invalid exact lookup evidence path")
+    try:
+        raw = storage.read(path)
+    except FileNotFoundError:
+        raise ReconciliationError("missing exact lookup evidence") from None
+    if type(entry.get("bytes")) is not int or entry["bytes"] != len(raw) or sha256_hex(raw) != digest:
+        raise ReconciliationError("corrupt exact lookup evidence")
+    if type(entry.get("feature_count")) is not int or entry["feature_count"] != int(status == 200):
+        raise ReconciliationError("invalid exact lookup observation count")
+    if status == 204 and raw:
+        raise ReconciliationError("nonempty 204 lookup response")
+    return raw
 
 
 def _properties(feature: _Feature) -> dict[str, object]:
