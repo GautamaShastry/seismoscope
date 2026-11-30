@@ -19,6 +19,7 @@ from ingestion.config import ConfigError, IngestionConfig
 from ingestion.incremental import IncrementalCoordinator, IncrementalError
 from ingestion.manifests import CommittedManifest, ManifestError, ManifestStore
 from ingestion.partitioning import PartitionError
+from ingestion.reconcile import CatalogReconciler, ReconciliationError
 from ingestion.storage.base import StorageError
 from ingestion.storage.local import LocalStorage
 
@@ -65,14 +66,17 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         choices=("inclusive", "separate", "unresolved"),
         help="deletion policy for a new batch or a compatible retry (default: inclusive)",
     )
+    reconcile = commands.add_parser("reconcile", help="compare weekly catalog IDs and preserve discrepancies")
+    reconcile.add_argument("--baseline-batch-id", help="verified source batch (defaults to the daily checkpoint)")
+    reconcile.add_argument("--code-version", help="code identifier (defaults to a SHA-256 of the ingestion sources)")
     verify = commands.add_parser("verify", help="verify a committed batch offline")
     for command in (resume, verify):
         command.add_argument("--batch-id", required=True)
-    for command in (backfill, resume, incremental, verify):
+    for command in (backfill, resume, incremental, reconcile, verify):
         command.add_argument(
             "--output", type=Path, default=Path("data/raw"), help="local storage root (default: data/raw)"
         )
-    for command in (backfill, resume, incremental):
+    for command in (backfill, resume, incremental, reconcile):
         command.add_argument(
             "--timeout-seconds",
             type=_parse_timeout,
@@ -134,6 +138,31 @@ def main(
             return 0
         deadline = timer() + args.timeout_seconds
         config = IngestionConfig()
+        if args.command == "reconcile":
+            runner = CatalogReconciler(
+                storage,
+                USGSClient(config=config, utcnow=clock, monotonic=timer),
+                config,
+                clock=clock,
+                monotonic=timer,
+            )
+            report = runner.run(
+                code_version=args.code_version if args.code_version is not None else _source_version(),
+                baseline_batch_id=args.baseline_batch_id,
+                deadline=deadline,
+            )
+            anchor = report["anchor_batch_id"]
+            run_id = report["run_id"]
+            summary = {
+                "run_id": run_id,
+                "status": report["status"],
+                "report_path": f"control/reconciliation/committed/{anchor}/{run_id}.json",
+                "coverage": report["scans"],
+                "discrepancy_count": len(report["discrepancies"]),
+                "unresolved_count": report["unresolved_count"],
+            }
+            sys.stdout.write(json.dumps(summary, sort_keys=True) + "\n")
+            return 0
         if args.command == "incremental":
             coordinator = IncrementalCoordinator(
                 storage,
@@ -168,7 +197,15 @@ def main(
     except FileNotFoundError:
         sys.stderr.write("error: run data or committed manifest is missing under --output\n")
         return 1
-    except (ConfigError, IncrementalError, ManifestError, PartitionError, StorageError, USGSClientError) as exc:
+    except (
+        ConfigError,
+        IncrementalError,
+        ManifestError,
+        PartitionError,
+        ReconciliationError,
+        StorageError,
+        USGSClientError,
+    ) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 1
     except OSError:
