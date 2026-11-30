@@ -11,9 +11,9 @@ Human acceptance is required before starting dependent work. Initial prototype i
 | ING-005 | Dual-watermark incremental ingestion | ACCEPTED (PR #8 merged; user directed work to ING-006) | `tickets/evidence/ING-005.md`: 13 new local tests pass, quality gate passes, bounded USGS GeoJSON probe returned deleted records |
 | ING-006 | Catalog reconciliation | ACCEPTED (PR #9 merged) | `tickets/evidence/ING-006.md`: 9 new local tests pass, quality gate passes, bounded exact USGS lookup confirms documented deletion behavior |
 | ING-007 | Durable downstream dispatch | ACCEPTED (PR #10 merged) | `tickets/evidence/ING-007.md`: 10 dispatch tests pass; verified checkpoint recovery, token reuse, active-job gating, and explicit repair |
-| DBX-001 | Bronze Delta observations | ACCEPTED (PR #11 merged) | `tickets/evidence/DBX-001.md`: 11 Bronze tests pass, full gate passes, and local PySpark validates schemas and comparison SQL. Databricks execution pending. |
-| DBX-002 | Silver canonical events and history | ACCEPTED (PR #12 merged) | `tickets/evidence/DBX-002.md`: 12 Silver tests pass, full gate passes, and local PySpark verifies schemas and audited Bronze reads. Databricks execution pending. |
-| DBX-003 | Geospatial dimensions and Gold analytics | READY FOR REVIEW | `tickets/evidence/DBX-003.md`: 7 Gold tests pass, full gate passes, 58 real California counties and H3 candidates 3–5 verified. Databricks execution pending. |
+| DBX-001 | Bronze Delta observations | ACCEPTED (PR #11 merged) | `tickets/evidence/DBX-001.md`: 11 Bronze tests pass. Free Edition retained one synthetic observation and one complete audit after replay. |
+| DBX-002 | Silver canonical events and history | ACCEPTED (PR #12 merged) | `tickets/evidence/DBX-002.md`: 12 Silver tests pass. Free Edition retained one synthetic current event and one history row after replay. |
+| DBX-003 | Geospatial dimensions and Gold analytics | ACCEPTED (PR #13 merged) | `tickets/evidence/DBX-003.md`: 7 Gold tests pass. Free Edition retained one synthetic fact and one release marker after replay. County and H3 totals reconciled independently. |
 | EDA-001 | Catalog completeness and experimental design | NOT STARTED | — |
 | BI-001 | Power BI semantic model and report scaffold | NOT STARTED | — |
 | ML-001 | Poisson baseline and evaluation harness | NOT STARTED | — |
