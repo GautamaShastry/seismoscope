@@ -7,8 +7,8 @@ Human acceptance is required before starting dependent work. Initial prototype i
 | ING-001 | USGS client and configuration | ACCEPTED (user "go", 2026-11-29; no independent review recorded) | `tickets/evidence/ING-001.md`: 46 mock tests pass; 2 live tests pass; finding: GeoJSON empty result is 200, not 204 |
 | ING-002 | Adaptive temporal partitioning | READY FOR REVIEW | `tickets/evidence/ING-002.md`: 74 mock tests pass (24 new); 2 live tests pass (1-month + forced-split parity) |
 | ING-003 | Immutable local storage and manifests | READY FOR REVIEW | `tickets/evidence/ING-003.md`: local filesystem and mocked-source tests cover interruption, resume, corruption, and concurrent writes |
-| ING-004 | Historical backfill CLI | READY FOR REVIEW | `tickets/evidence/ING-004.md`: 7 new local tests pass, live one-day and one-month CLI samples verified; full historical run pending |
-| ING-005 | Dual-watermark incremental ingestion | NOT STARTED | — |
+| ING-004 | Historical backfill CLI | ACCEPTED (PR #7 merged; user directed work to ING-005) | `tickets/evidence/ING-004.md`: 7 new local tests pass, live one-day and one-month CLI samples verified; full historical run pending |
+| ING-005 | Dual-watermark incremental ingestion | READY FOR REVIEW | `tickets/evidence/ING-005.md`: 13 new local tests pass, quality gate passes, bounded USGS GeoJSON probe returned deleted records |
 | ING-006 | Catalog reconciliation | NOT STARTED | — |
 | ING-007 | Durable downstream dispatch | NOT STARTED | — |
 | DBX-001 | Bronze Delta observations | NOT STARTED | — |

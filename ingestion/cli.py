@@ -16,6 +16,7 @@ from pathlib import Path
 from ingestion.backfill import extract_backfill, start_backfill
 from ingestion.clients.usgs import USGSClient, USGSClientError
 from ingestion.config import ConfigError, IngestionConfig
+from ingestion.incremental import IncrementalCoordinator, IncrementalError
 from ingestion.manifests import CommittedManifest, ManifestError, ManifestStore
 from ingestion.partitioning import PartitionError
 from ingestion.storage.base import StorageError
@@ -56,14 +57,22 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     backfill.add_argument("--full-history", action="store_true", help="extract from 2000 to the frozen run start")
     backfill.add_argument("--code-version", help="code identifier (defaults to a SHA-256 of the ingestion sources)")
     resume = commands.add_parser("resume", help="continue a saved historical batch")
+    incremental = commands.add_parser("incremental", help="run or recover local occurrence and revision extraction")
+    incremental.add_argument("--backfill-batch-id", help="verified full-history backfill batch ID for initial cutover")
+    incremental.add_argument("--code-version", help="code identifier (defaults to a SHA-256 of the ingestion sources)")
+    incremental.add_argument(
+        "--deletion-coverage",
+        choices=("inclusive", "separate", "unresolved"),
+        help="deletion policy for a new batch or a compatible retry (default: inclusive)",
+    )
     verify = commands.add_parser("verify", help="verify a committed batch offline")
     for command in (resume, verify):
         command.add_argument("--batch-id", required=True)
-    for command in (backfill, resume, verify):
+    for command in (backfill, resume, incremental, verify):
         command.add_argument(
             "--output", type=Path, default=Path("data/raw"), help="local storage root (default: data/raw)"
         )
-    for command in (backfill, resume):
+    for command in (backfill, resume, incremental):
         command.add_argument(
             "--timeout-seconds",
             type=_parse_timeout,
@@ -89,22 +98,23 @@ def _source_version() -> str:
     return f"sha256:{digest.hexdigest()}"
 
 
-def _print_summary(manifest: CommittedManifest) -> None:
+def _print_summary(manifest: CommittedManifest, *, pending_dispatch: bool | None = None) -> None:
     batch_id = manifest["batch_id"]
-    summary = json.dumps(
-        {
-            "batch_id": batch_id,
-            "status": manifest["status"],
-            "manifest_path": f"control/committed/{batch_id}.json",
-            "coverage": manifest["coverage"],
-            "started_at": manifest["started_at"],
-            "committed_at": manifest["committed_at"],
-            "partition_count": len(manifest["partitions"]),
-            "raw_record_count": manifest["raw_record_count"],
-        },
-        sort_keys=True,
-    )
-    sys.stdout.write(summary + "\n")
+    summary: dict[str, object] = {
+        "batch_id": batch_id,
+        "status": manifest["status"],
+        "manifest_path": f"control/committed/{batch_id}.json",
+        "coverage": manifest["coverage"],
+        "started_at": manifest["started_at"],
+        "committed_at": manifest["committed_at"],
+        "partition_count": len(manifest["partitions"]),
+        "raw_record_count": manifest["raw_record_count"],
+    }
+    if "incremental" in manifest:
+        summary["deletion_coverage"] = manifest["incremental"]["deletion_coverage"]
+    if pending_dispatch is not None:
+        summary["pending_dispatch"] = pending_dispatch
+    sys.stdout.write(json.dumps(summary, sort_keys=True) + "\n")
 
 
 def main(
@@ -117,12 +127,29 @@ def main(
     clock = utcnow or (lambda: datetime.now(UTC))
     timer = monotonic or time.monotonic
     try:
-        runs = ManifestStore(LocalStorage(args.output), clock=clock, monotonic=timer)
+        storage = LocalStorage(args.output)
+        runs = ManifestStore(storage, clock=clock, monotonic=timer)
         if args.command == "verify":
             _print_summary(runs.verify(args.batch_id))
             return 0
         deadline = timer() + args.timeout_seconds
         config = IngestionConfig()
+        if args.command == "incremental":
+            coordinator = IncrementalCoordinator(
+                storage,
+                USGSClient(config=config, utcnow=clock, monotonic=timer),
+                config,
+                clock=clock,
+                monotonic=timer,
+            )
+            manifest = coordinator.run(
+                code_version=args.code_version if args.code_version is not None else _source_version(),
+                backfill_batch_id=args.backfill_batch_id,
+                deletion_coverage=args.deletion_coverage,
+                deadline=deadline,
+            )
+            _print_summary(manifest, pending_dispatch=True)
+            return 0
         if args.command == "backfill":
             batch_id = start_backfill(
                 runs,
@@ -141,7 +168,7 @@ def main(
     except FileNotFoundError:
         sys.stderr.write("error: run data or committed manifest is missing under --output\n")
         return 1
-    except (ConfigError, ManifestError, PartitionError, StorageError, USGSClientError) as exc:
+    except (ConfigError, IncrementalError, ManifestError, PartitionError, StorageError, USGSClientError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 1
     except OSError:
