@@ -1,0 +1,35 @@
+{
+  "name": "CY24SU02",
+  "dataColors": [
+    "#126D54",
+    "#915122",
+    "#496B88",
+    "#615E35",
+    "#765681"
+  ],
+  "foreground": "#182E28",
+  "background": "#FFFFFF",
+  "tableAccent": "#126D54",
+  "textClasses": {
+    "title": {
+      "fontFace": "Segoe UI Semibold",
+      "fontSize": 13,
+      "color": "#182E28"
+    },
+    "header": {
+      "fontFace": "Segoe UI Semibold",
+      "fontSize": 11,
+      "color": "#182E28"
+    },
+    "label": {
+      "fontFace": "Segoe UI",
+      "fontSize": 10,
+      "color": "#182E28"
+    },
+    "callout": {
+      "fontFace": "Segoe UI Semibold",
+      "fontSize": 26,
+      "color": "#126D54"
+    }
+  }
+}
