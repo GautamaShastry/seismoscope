@@ -15,3 +15,13 @@ Sample counts cover M4+ and M5+ with 7-, 30-, and 365-day label horizons. One is
 Acquisition coverage certifies what was fetched. Detection completeness, the effect of unresolved record errors on labels, and seasonal or spatial stability need separate evidence. A single occurrence backfill provides limited evidence about catalog revisions. The report leaves the selected resolution and completeness magnitude unset until the development study and human review.
 
 See the [evaluation proposal](../../specs/evidence/eda-001-evaluation-proposal.md) and [pilot evidence](../../tickets/evidence/EDA-001.md).
+
+## Full development study
+
+Use `--study` for a development catalog too large for the in-memory profile. The study applies the same manifest and holdout guards, verifies each leaf's bytes and occurrence window, and projects all observations of the same source ID together with the Silver implementation. The temporary scratch files are private and live next to the output until the run finishes. Allow room for a transient copy of raw features plus observation metadata.
+
+```powershell
+python -m seismoscope_eda --study --snapshot-root data/a23 --batch-id 33b2e8084b54448fa0a561235c1a9b23 --reference-root data/reference/dbx-003 --output data/a23/study.json
+```
+
+The study reports 0.1-unit signed magnitude histograms, frequency peaks and tail fits by year, region and magnitude type. It compares H3 resolutions 3–5 over the same catalog. Nonoverlapping issue windows provide a sample support diagnostic. Unknown magnitudes make a window ambiguous when no known event already proves a positive. Eligible zero-event cells are included. The output records the manifest digest and geography versions and identifies a candidate resolution when the screen supports one.

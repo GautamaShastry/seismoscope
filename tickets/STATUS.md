@@ -15,7 +15,7 @@ Human acceptance is required before starting dependent work. Initial prototype i
 | DBX-001 | Bronze Delta observations | ACCEPTED (PR #11 merged) | `tickets/evidence/DBX-001.md`: 11 Bronze tests pass. Free Edition retained one synthetic observation and one complete audit after replay. |
 | DBX-002 | Silver canonical events and history | ACCEPTED (PR #12 merged) | `tickets/evidence/DBX-002.md`: 12 Silver tests pass. Free Edition retained one synthetic current event and one history row after replay. |
 | DBX-003 | Geospatial dimensions and Gold analytics | ACCEPTED (human acceptance: owner merged PR #13, 2026-11-30, `68f7594`) | `tickets/evidence/DBX-003.md`: 7 Gold tests pass. Free Edition retained one synthetic fact and one release marker after replay. County and H3 totals reconciled independently. |
-| EDA-001 | Catalog completeness and experimental design | PARTIAL | The all-magnitude profiler verified 3,659 events for December 2022. Full development backfill authorization, H3 selection and evaluation gate approval are pending. |
+| EDA-001 | Catalog completeness and experimental design | READY FOR REVIEW | `tickets/evidence/EDA-001.md`: all 1,253,941 development events verified. H3 resolution 3 is proposed for limited research. Feature and forecast gates await owner approval. |
 | BI-001 | Power BI semantic model and report scaffold | NOT STARTED | — |
 | ML-001 | Poisson baseline and evaluation harness | NOT STARTED | — |
 | ML-002 | ML challengers and MLflow | NOT STARTED | — |
