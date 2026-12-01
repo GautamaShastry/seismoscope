@@ -12,7 +12,7 @@ from itertools import product
 
 from ingestion.clients.usgs import sha256_hex
 from ingestion.config import IngestionConfig, historical_filters
-from ingestion.manifests import ManifestStore
+from ingestion.manifests import ManifestStore, partition_scope
 from ingestion.partitioning import TimeWindow, normalized_filter_params
 from ingestion.storage.base import Storage
 from seismoscope_bronze.source import Observation, read_snapshot
@@ -29,9 +29,6 @@ from seismoscope_eda.windows import (
 from seismoscope_gold.analytics import GoldRelease, SilverEvent, build_release
 from seismoscope_gold.geography import CANDIDATE_RESOLUTIONS, Geography, build_grid
 from seismoscope_silver.catalog import Revision, project_silver
-
-_TRANSPORT_PARAMS = {"starttime", "endtime", "limit", "format", "orderby", "nodata"}
-_MIN_MAGNITUDE = IngestionConfig().historical_min_magnitude
 
 
 @dataclass(frozen=True)
@@ -98,7 +95,7 @@ class Report:
     boundary_version: str
     ocean_version: str
     candidates: tuple[Candidate, ...]
-    schema_version: str = "1.0.0"
+    schema_version: str = "1.1.0"
     selected_resolution: None = None
     support_status: str = "pending_completeness_study_and_approval"
     catalog_semantics: str = "retrospective_available_revised_catalog"
@@ -112,7 +109,8 @@ def _inputs(storage: Storage, batch_ids: Iterable[str]) -> tuple[ManifestInput, 
         raise EdaError("at least one committed development batch is required")
     inputs = []
     dev_start, holdout_start = DEVELOPMENT_SPLITS[0].start, DEVELOPMENT_SPLITS[-1].end
-    expected = normalized_filter_params(historical_filters(dev_start, holdout_start, IngestionConfig()))
+    config = IngestionConfig(historical_min_magnitude=None)
+    expected = normalized_filter_params(historical_filters(dev_start, holdout_start, config))
     for batch in selected:
         if not re.fullmatch(r"[0-9a-f]{32}", batch):
             raise EdaError("invalid committed batch ID")
@@ -126,9 +124,8 @@ def _inputs(storage: Storage, batch_ids: Iterable[str]) -> tuple[ManifestInput, 
         ):
             raise EdaError("EDA accepts only development-period occurrence backfills")
         for part in manifest["partitions"]:
-            scope = {key: value for key, value in part["query_params"].items() if key not in _TRANSPORT_PARAMS}
-            if scope != expected:
-                raise EdaError("manifest does not have the frozen M2.5+ earthquake study scope")
+            if partition_scope(part["query_params"]) != expected:
+                raise EdaError("manifest does not have the all-magnitude earthquake study scope")
         inputs.append(
             ManifestInput(
                 batch,
@@ -190,7 +187,7 @@ def build_report(storage: Storage, batch_ids: Iterable[str], geography: Geograph
             "history_versions": len(projected.history),
             "ids_with_multiple_observed_versions": sum(count > 1 for count in history.values()),
             "unresolved_label_inputs": len(projected.rejected) + sum(row.magnitude is None for row in events),
-            "acquisition_min_magnitude": _MIN_MAGNITUDE,
+            "acquisition_min_magnitude": None,
             "completeness_magnitude": None,
         },
         _months(coverage, events),
@@ -250,7 +247,8 @@ def _months(coverage: tuple[Span, ...], events: tuple[SilverEvent, ...]) -> tupl
 def _magnitude_bin(value: float | None) -> str:
     if value is None:
         return "missing"
-    for upper, label in ((2.5, "<2.5"), (3, "[2.5,3)"), (4, "[3,4)"), (5, "[4,5)")):
+    bins = ((0, "<0"), (1, "[0,1)"), (2, "[1,2)"), (2.5, "[2,2.5)"), (3, "[2.5,3)"), (4, "[3,4)"), (5, "[4,5)"))
+    for upper, label in bins:
         if value < upper:
             return label
     return ">=5"

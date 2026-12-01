@@ -1,12 +1,12 @@
-# SeismoScope — System Design v1.0.0
-**Baseline date:** 2026-11-29 | **Status:** frozen architecture; empirical gates remain open.
+# SeismoScope — System Design v1.1.0
+**Baseline amended November 30, 2026** by [ADR-019](adr/019-all-magnitude-acquisition.md). Empirical gates remain open.
 
 ## 1. Product and exclusions
 A public read-only research website and five-page Power BI report for historical seismicity and experimental probabilities of at least one earthquake of magnitude >= M in a region during (issue time, issue time + horizon]. Not exact prediction, shaking hazard, warning, emergency guidance or disaster risk. No login, streaming, live inference, arbitrary server queries, population exposure, ETAS or other seismic catalog integrations in MVP. USGS attribution and official alert link on forecast pages.
 
 ## 2. Scope
 - Study area WGS84 bounding rectangle: latitude [32,42], longitude [-125,-114]; explicitly call it California-region study area, not California state. Includes neighboring states and offshore areas. County analysis restricted to California TIGER/Line polygons; outside/unassigned explicit. Use a pinned boundary vintage and deterministic spatial tie-break for boundary points.
-- Catalog start 2000-01-01 UTC; M2.5 acquisition threshold for historical backfill (not a guarantee of completeness). Forecast targets M4+, M5+; 7, 30, 365 days. Unsupported configurations remain null. Acquisition coverage and completeness must be assessed before training.
+- Acquire all earthquakes USGS reports in the study area from 2000-01-01 UTC. Preserve negative magnitudes and record missing magnitudes explicitly. Assess acquisition coverage and catalog completeness before training. Forecast targets are M4+ and M5+ over 7, 30 and 365 days. Unsupported configurations remain null.
 - H3 resolution 4 is an initial experimental setting, compare 3–5 on development data only; production choice pinned before final testing. H3 cell polygons clipped to study area for visualization; target is within cell AND study rectangle. All eligible cells including zero-event cells. County forecasts optional only if separately trained and validated; county historical reporting required. Never aggregate probability by sum or average.
 - Daily pipeline; scheduled issue time is actual committed inference issuance timestamp, not a backdated clock. Separate source extraction cutoff, feature cutoff, model issue time and release time. UTC throughout.
 

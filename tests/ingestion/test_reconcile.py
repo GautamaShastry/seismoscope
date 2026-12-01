@@ -156,15 +156,15 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(report["unresolved_count"], 3)
 
     def test_all_magnitude_reconciliation_rejects_a_filtered_baseline(self) -> None:
+        self.config = replace(self.config, historical_min_magnitude=2.5)
         anchor = self.baseline([])
-        self.config = replace(self.config, historical_min_magnitude=None)
+        self.config = IngestionConfig(historical_start=START)
         source = DetailCatalog([])
         with self.assertRaisesRegex(ReconciliationError, "baseline backfill does not match"):
             self.reconciler(source).run(baseline_batch_id=anchor, code_version="fixture")
         self.assertEqual(source.query_calls, [])
 
     def test_exact_lookup_keeps_small_and_missing_magnitudes_in_scope(self) -> None:
-        self.config = replace(self.config, historical_min_magnitude=None)
         anchor = self.baseline([feature("small"), feature("missing-magnitude")])
         small = feature("small")
         small["properties"]["mag"] = -0.5

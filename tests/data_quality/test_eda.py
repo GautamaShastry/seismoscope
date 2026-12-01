@@ -63,18 +63,24 @@ class EdaProfileTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.storage = LocalStorage(Path(directory.name))
 
-    def commit(self, start: datetime, end: datetime, *, observations: bool = False) -> str:
-        config = IngestionConfig()
+    def commit(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        magnitudes: tuple[float | None, ...] = (),
+        min_magnitude: float | None = None,
+    ) -> str:
+        config = IngestionConfig(historical_min_magnitude=min_magnitude)
         instant = datetime(2025, 1, 1, tzinfo=UTC)
         runs = ManifestStore(self.storage, clock=lambda: instant)
         batch = start_backfill(
             runs, config, started_at=instant, start=start, end=end, code_version="synthetic-eda-fixture"
         )
-        rows = (
-            [event("synthetic-dev", int(day(8).timestamp()) * 1_000, int(day(9).timestamp()) * 1_000, 4.5)]
-            if observations
-            else []
-        )
+        rows = [
+            event(f"synthetic-dev-{index}", int(day(8).timestamp()) * 1_000, int(day(9).timestamp()) * 1_000, magnitude)
+            for index, magnitude in enumerate(magnitudes)
+        ]
         extract_backfill(
             runs,
             USGSClient(RevisionCatalog(rows), config=config, utcnow=lambda: instant),
@@ -103,6 +109,15 @@ class EdaProfileTests(unittest.TestCase):
         ):
             build_report(self.storage, [batch], geography())
         self.assertEqual([call.args[0] for call in reads.call_args_list], [uri, uri])
+
+    def test_legacy_manifest_is_rejected_before_payload_reads(self) -> None:
+        batch = self.commit(day(1), day(11), min_magnitude=2.5)
+        with (
+            patch.object(self.storage, "read", wraps=self.storage.read) as reads,
+            self.assertRaisesRegex(EdaError, "all-magnitude earthquake study scope"),
+        ):
+            build_report(self.storage, [batch], geography())
+        self.assertEqual([call.args[0] for call in reads.call_args_list], [f"control/committed/{batch}.json"])
 
     def test_observation_at_exclusive_manifest_end_is_rejected_before_projection(self) -> None:
         end = datetime(2023, 1, 1, tzinfo=UTC)
@@ -142,7 +157,7 @@ class EdaProfileTests(unittest.TestCase):
             self.assertEqual(long_horizon.negative, 0)
 
     def test_replays_and_both_thresholds_use_the_same_active_event(self) -> None:
-        batch = self.commit(day(1), day(11), observations=True)
+        batch = self.commit(day(1), day(11), magnitudes=(4.5,))
         report = build_report(self.storage, (batch, batch), geography())
         self.assertEqual(report.catalog["current_events"], 1)
         self.assertEqual(report.magnitude_bins, {"[4,5)": 1})
@@ -152,3 +167,14 @@ class EdaProfileTests(unittest.TestCase):
         self.assertEqual(samples[4].positive, 3)
         self.assertEqual(samples[5].positive, 0)
         self.assertEqual(samples[4].negative, 3 * candidate.eligible_cells - 3)
+
+    def test_profiles_small_negative_and_missing_magnitudes(self) -> None:
+        batch = self.commit(day(1), day(11), magnitudes=(-0.3, 0.0, 1.0, 2.0, 2.5, None))
+        report = build_report(self.storage, [batch], geography())
+        self.assertIsNone(report.catalog["acquisition_min_magnitude"])
+        self.assertIsNone(report.catalog["completeness_magnitude"])
+        self.assertEqual(report.catalog["current_events"], 6)
+        self.assertEqual(report.catalog["unresolved_label_inputs"], 1)
+        self.assertEqual(
+            report.magnitude_bins, {"<0": 1, "[0,1)": 1, "[1,2)": 1, "[2,2.5)": 1, "[2.5,3)": 1, "missing": 1}
+        )

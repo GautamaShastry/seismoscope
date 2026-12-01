@@ -1,7 +1,7 @@
 """Opt-in bounded LIVE check against the public USGS FDSN service.
 
 Skipped unless SEISMOSCOPE_LIVE_TESTS=1. Makes at most four small requests:
-count + query for one day (M2.5+, study area), and count + query for a tiny
+count + query for one day (all magnitudes, study area), and count + query for a tiny
 window filtered to M9+ (expected empty, verifying nodata=204 behavior).
 Prints observed values as evidence; it does not hardcode source counts.
 """

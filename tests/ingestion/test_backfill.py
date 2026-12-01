@@ -16,8 +16,9 @@ from unittest.mock import patch
 
 from requests import Response
 
-from ingestion.cli import main
+from ingestion.cli import _parse_args, main
 from ingestion.clients.usgs import USGSClient
+from ingestion.config import IngestionConfig
 from ingestion.storage.local import LocalStorage
 from tests.ingestion.synthetic_fixtures import SYNTHETIC_FEATURE_COLLECTION
 from tests.ingestion.test_partitioning import SyntheticCatalogSession, ms, response
@@ -56,6 +57,11 @@ class BackfillCliTests(unittest.TestCase):
     def one_batch(self) -> str:
         [progress] = (self.output / "control" / "runs").glob("*/progress.json")
         return progress.parent.name
+
+    def test_cli_defaults_to_a_separate_all_magnitude_root(self) -> None:
+        args = _parse_args(["backfill", "--start", "2024-01-01", "--end", "2024-01-02"])
+        self.assertEqual(args.output, Path("data/raw-all-magnitudes"))
+        self.assertEqual(_parse_args(["verify", "--batch-id", "example"]).output, args.output)
 
     def test_backfill_records_frozen_bounds_filters_counts_and_exact_bytes(self) -> None:
         class Source(SyntheticCatalogSession):
@@ -98,7 +104,6 @@ class BackfillCliTests(unittest.TestCase):
                     "maxlatitude",
                     "minlongitude",
                     "maxlongitude",
-                    "minmagnitude",
                     "eventtype",
                     "starttime",
                     "endtime",
@@ -109,7 +114,6 @@ class BackfillCliTests(unittest.TestCase):
                 "maxlatitude": "42.0",
                 "minlongitude": "-125.0",
                 "maxlongitude": "-114.0",
-                "minmagnitude": "2.5",
                 "eventtype": "earthquake",
                 "starttime": "2024-01-01T00:00:00.000",
                 "endtime": "2024-01-01T23:59:59.999",
@@ -279,4 +283,23 @@ class BackfillCliTests(unittest.TestCase):
         self.assertIn("deadline", diagnostics.lower())
         self.assertEqual(source.count_calls, [])
         self.assertEqual(source.query_calls, [])
+        self.assertEqual(self.call_cli(["verify", "--batch-id", batch])[0], 0)
+
+    def test_resume_refuses_a_committed_legacy_scope_before_reading_payload(self) -> None:
+        legacy = IngestionConfig(historical_min_magnitude=2.5)
+        with patch("ingestion.cli.IngestionConfig", return_value=legacy):
+            code, _, diagnostics = self.call_cli(
+                ["backfill", "--start", "2024-01-01", "--end", "2024-01-02"],
+                SyntheticCatalogSession([]),
+            )
+        self.assertEqual(code, 0, diagnostics)
+        batch = self.one_batch()
+        source = SyntheticCatalogSession([])
+        with patch.object(LocalStorage, "read", autospec=True, side_effect=LocalStorage.read) as reads:
+            code, out, diagnostics = self.call_cli(["resume", "--batch-id", batch], source)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("run filters changed since start", diagnostics)
+        self.assertEqual([call.args[1] for call in reads.call_args_list], [f"control/committed/{batch}.json"])
+        self.assertEqual((source.count_calls, source.query_calls), ([], []))
         self.assertEqual(self.call_cli(["verify", "--batch-id", batch])[0], 0)

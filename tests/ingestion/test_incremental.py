@@ -35,7 +35,7 @@ def event(
     event_id: str,
     occurred: int,
     updated: int,
-    magnitude: float,
+    magnitude: float | None,
     event_type: str = "earthquake",
     status: str = "reviewed",
 ) -> dict[str, Any]:
@@ -62,7 +62,7 @@ class RevisionCatalog(SyntheticCatalogSession):
                 continue
             if "updatedafter" in params and p["updated"] <= parse_api_time(params["updatedafter"]):
                 continue
-            if "minmagnitude" in params and p["mag"] < float(params["minmagnitude"]):
+            if "minmagnitude" in params and (p["mag"] is None or p["mag"] < float(params["minmagnitude"])):
                 continue
             if "eventtype" in params and p["type"] != params["eventtype"]:
                 continue
@@ -90,16 +90,18 @@ class IncrementalTests(unittest.TestCase):
         self.store = LocalStorage(self.output)
         self.config = IngestionConfig(historical_start=CATALOG_START)
         self.runs = ManifestStore(self.store, clock=lambda: T0)
-        self.backfill = start_backfill(
-            self.runs, self.config, started_at=T0, start=None, end=None, code_version="fixture"
-        )
+        self.backfill = self.commit_backfill(self.config)
+
+    def commit_backfill(self, config: IngestionConfig) -> str:
+        batch = start_backfill(self.runs, config, started_at=T0, start=None, end=None, code_version="fixture")
         extract_backfill(
             self.runs,
-            USGSClient(RevisionCatalog([]), config=self.config),
-            self.config,
-            self.backfill,
+            USGSClient(RevisionCatalog([]), config=config),
+            config,
+            batch,
             deadline=float("inf"),
         )
+        return batch
 
     def coordinator(self, source: RevisionCatalog, cutoff: datetime = C) -> IncrementalCoordinator:
         return IncrementalCoordinator(
@@ -137,7 +139,7 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(result["started_at"], "2024-01-12T00:00:00.000Z")
         occurrence, revision = source.query_calls
         self.assertEqual(occurrence["starttime"], "2024-01-03T00:00:00.000")
-        self.assertEqual(occurrence["minmagnitude"], "2.5")
+        self.assertNotIn("minmagnitude", occurrence)
         self.assertEqual(occurrence["eventtype"], "earthquake")
         self.assertEqual(revision["starttime"], "2024-01-01T00:00:00.000")
         self.assertEqual(revision["updatedafter"], "2024-01-07T00:00:00.000")
@@ -146,11 +148,11 @@ class IncrementalTests(unittest.TestCase):
         self.assertNotIn("minmagnitude", revision)
         self.assertNotIn("eventtype", revision)
         self.assertEqual(len(source.count_calls), 1)
-        self.assertEqual(set(self.observations(result, "occurrence")), {"new-arrival"})
+        self.assertEqual(set(self.observations(result, "occurrence")), {"late-update", "new-arrival"})
         revisions = self.observations(result, "revision")
         self.assertEqual(set(revisions), {"old-type-change", "new-arrival", "late-update", "tombstone"})
         self.assertGreater(revisions["late-update"]["updated"], ms(2024, 1, 12))
-        self.assertEqual(result["raw_record_count"], 5)
+        self.assertEqual(result["raw_record_count"], 6)
         checkpoint = self.checkpoint()
         self.assertEqual(checkpoint["occurrence_watermark"], result["started_at"])
         self.assertEqual(checkpoint["revision_watermark"], result["started_at"])
@@ -245,25 +247,38 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(source.query_calls, [])
 
     def test_all_magnitude_cutover_requires_an_exact_match_and_keeps_small_events(self) -> None:
-        config = replace(self.config, historical_min_magnitude=None)
+        legacy = self.commit_backfill(replace(self.config, historical_min_magnitude=2.5))
+        self.assertEqual(self.runs.verify(legacy)["partitions"][0]["query_params"]["minmagnitude"], "2.5")
         source = RevisionCatalog([event("small", ms(2024, 1, 11), ms(2024, 1, 11), -0.3)])
-        client = USGSClient(source, config=config, utcnow=lambda: C)
-        coordinator = IncrementalCoordinator(self.store, client, config, clock=lambda: C)
+        coordinator = self.coordinator(source)
 
         with self.assertRaisesRegex(IncrementalError, "backfill filters do not match"):
-            coordinator.run(code_version="all-magnitude", backfill_batch_id=self.backfill)
+            coordinator.run(code_version="all-magnitude", backfill_batch_id=legacy)
         self.assertEqual(source.query_calls, [])
         self.assertFalse((self.output / CHECKPOINT_KEY).exists())
 
-        batch = start_backfill(self.runs, config, started_at=T0, start=None, end=None, code_version="all-magnitude")
-        baseline = extract_backfill(self.runs, client, config, batch, deadline=float("inf"))
+        baseline = self.runs.verify(self.backfill)
         self.assertNotIn("minmagnitude", baseline["partitions"][0]["query_params"])
-        self.assertEqual(self.runs.verify(batch), baseline)
-        result = coordinator.run(code_version="all-magnitude", backfill_batch_id=batch)
+        result = coordinator.run(code_version="all-magnitude", backfill_batch_id=self.backfill)
         self.assertEqual(self.runs.verify(result["batch_id"]), result)
         self.assertNotIn("minmagnitude", result["streams"]["occurrence"]["filter_params"])
         self.assertEqual(self.observations(result, "occurrence")["small"]["mag"], -0.3)
         self.assertEqual(self.checkpoint()["last_batch_id"], result["batch_id"])
+
+    def test_default_rejects_a_legacy_checkpoint_before_dispatch_or_extraction(self) -> None:
+        config = replace(self.config, historical_min_magnitude=2.5)
+        legacy_batch = self.commit_backfill(config)
+        legacy = IncrementalCoordinator(
+            self.store, USGSClient(RevisionCatalog([]), config=config), config, clock=lambda: C
+        )
+        legacy.run(code_version="legacy", backfill_batch_id=legacy_batch)
+        checkpoint = self.checkpoint()
+
+        source = RevisionCatalog([])
+        with self.assertRaisesRegex(IncrementalError, "historical scope differs from cutover"):
+            self.coordinator(source, NEXT).run(code_version="all-magnitude")
+        self.assertEqual((source.count_calls, source.query_calls), ([], []))
+        self.assertEqual(self.checkpoint(), checkpoint)
 
     def test_requires_a_verified_full_backfill_for_cutover(self) -> None:
         sample = start_backfill(
