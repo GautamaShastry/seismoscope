@@ -28,6 +28,7 @@ from ingestion.storage.local import LocalStorage
 _DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 _UTC_TIMESTAMP = re.compile(_DATE + r"T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,3})?(?:Z|\+00:00)")
 _DEFAULT_TIMEOUT_S = 900.0
+_DEFAULT_OUTPUT = Path("data/raw-all-magnitudes")
 
 
 def _parse_time(value: str) -> datetime:
@@ -79,7 +80,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         command.add_argument("--batch-id", required=True)
     for command in (backfill, resume, incremental, reconcile, dispatch, verify):
         command.add_argument(
-            "--output", type=Path, default=Path("data/raw"), help="local storage root (default: data/raw)"
+            "--output",
+            type=Path,
+            default=_DEFAULT_OUTPUT,
+            help=f"local storage root (default: {_DEFAULT_OUTPUT.as_posix()})",
         )
     for command in (backfill, resume, incremental, reconcile):
         command.add_argument(

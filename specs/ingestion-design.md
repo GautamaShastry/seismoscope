@@ -1,15 +1,15 @@
-# Detailed ingestion design — v1.0.0
-Status: implementation-ready design; API edge semantics and cloud connectivity must pass integration tests. No live integration has been executed for this specification.
+# Detailed ingestion design — v1.1.0
+The acquisition scope follows [ADR-019](adr/019-all-magnitude-acquisition.md). Cloud connectivity requires separate integration testing.
 
 ## 1. Contract and responsibilities
-Input: USGS FDSN event service (`https://earthquake.usgs.gov/fdsnws/event/1/`), historical start, study bounds, acquisition threshold, persistent control state. Output: immutable exact HTTP response bytes, partition metadata, a completed manifest, durable dispatch state. Ingestion does not flatten records, calculate H3, deduplicate canonical events or forecast. Bronze consumes only committed manifests. UTC timestamps, milliseconds at API boundaries; preserve source values. No API key required for this public source.
+Input: USGS FDSN event service (`https://earthquake.usgs.gov/fdsnws/event/1/`), historical start, study bounds, persistent control state. Output: immutable exact HTTP response bytes, partition metadata, a completed manifest, durable dispatch state. Ingestion does not flatten records, calculate H3, deduplicate canonical events or forecast. Bronze consumes only committed manifests. UTC timestamps, milliseconds at API boundaries; preserve source values. No API key required for this public source.
 
 ## 2. Configuration defaults
 | Setting | Value |
 |---|---|
 | start | 2000-01-01T00:00:00Z |
 | bounds | lat 32–42, lon -125–-114 (inclusive) |
-| historical acquisition magnitude | 2.5 |
+| historical and daily occurrence magnitude | all magnitudes (omit `minmagnitude`) |
 | daily trigger | 08:00 UTC |
 | occurrence partitions | calendar months, split adaptively |
 | split threshold | 19,000; API limit 20,000 |
@@ -27,13 +27,13 @@ Use `/count` as preflight where compatible; `/query?format=geojson&orderby=time-
 ## 4. Workflows
 ### Historical backfill
 1. Record baseline start-of-extraction UTC T0; choose frozen occurrence cutoff C0=T0, create durable run and partition plan from 2000 to C0.
-2. Query monthly with minmagnitude=2.5 and eventtype=earthquake, split as needed. Keep raw snapshot per leaf. Historical count/record equality and coverage must pass. Commit empty partitions explicitly.
+2. Query monthly with `eventtype=earthquake` and omit `minmagnitude`. Split as needed. Keep the raw snapshot per leaf. Historical count/record equality and coverage must pass. Commit empty partitions explicitly.
 3. Resume by run ID, verify checksums and reuse successful partitions; failed partitions can be retried. Never silently overwrite data. Abort on irrecoverable partition or deadline; continue later.
-4. Commit final manifest only after all requested partitions covered; then run revision catch-up from T0 minus overlap, and recent occurrence catch-up. Initialize watermarks only after both committed. Backfill may take multiple sessions; it is not run in one cloud function invocation.
+4. Commit the final manifest after verifying all requested partitions. Then run revision catch-up from T0 minus overlap and recent occurrence catch-up. Initialize watermarks after both are committed. Backfill may take multiple sessions. Keep legacy M2.5+ snapshots and control state in their original root. Start the expanded backfill in a separate root and require an exact scope match at cutover.
 
 ### Daily incremental extraction
 1. Acquire coordinator lock/lease; read separate occurrence watermark and revision watermark; recover pending dispatch before new ingestion. Freeze run start C, record parameters, input watermark state and code version.
-2. New arrivals: occurrence range [last occurrence watermark - 7d, C), California bounding box, M2.5+, earthquake type. Backfill cutover catches events occurring after C0. Late events with older occurrence times should also be captured by revisions.
+2. New arrivals use the occurrence range [last occurrence watermark - 7d, C), the California bounding box, `eventtype=earthquake`, and all magnitudes. Backfill cutover catches events occurring after C0. Late events with older occurrence times should also be captured by revisions.
 3. Revisions: query `updatedafter=last_revision_watermark-72h`, with explicit historical occurrence partitions from 2000 to C. Use bounded study box, no magnitude/eventtype filter on update path, `includedeleted=true` with GeoJSON after live compatibility test. This allows magnitude/type changes and some tombstones. If unsupported, implement a separate `includedeleted=only` query plus active updates; mark deletion coverage unresolved if unavailable. Source update filter has no upper bound; records updated after C may appear. Retain them with actual observation time; do not label them as available at C or discard them. Advance watermark only to run-start C, not max returned updated time, and only once commit succeeds. Queries are non-atomic; overlaps and reconciliation reduce, not eliminate, missed revisions.
 4. For prior in-scope IDs disappearing from filtered queries (e.g. coordinates outside bbox, event type change, merge/deletion), use reconciliation and event-ID detail lookup without spatial/magnitude/type filter. Do not infer deletion from absence, 404 or a transient error alone. Explicit deleted status / documented 409 or validated alias mapping must be interpreted with source provenance; ambiguous cases flagged for review. Reconciliation outputs raw observations with same envelope, no direct Silver mutation.
 5. Commit all raw leaves and final manifest. Update control state via compare-and-set to point to committed manifest, C watermarks and pending dispatch atomically within one control document. After a crash between manifest and control update, recover orphan committed batch and reapply once. A failed extraction must not advance either watermark. Dispatch committed batch via Lakeflow Jobs Run Now, deterministic idempotency token derived from batch ID, persist job run ID and status. On network ambiguity retry same token; on confirmed failed job use repair/retry with explicit attempt tracking (not a second blind dispatch). Bronze verifies manifest/hash and deduplicates already applied batch IDs. One active job and no publication of incomplete or out-of-order release.
@@ -81,7 +81,7 @@ ingestion/
   cli.py                 # local entrypoint
   function_app.py        # thin timer adapter, deferred deployment
 ```
-Core code independent of Azure imports and scheduler; dependency-inject clock, HTTP session, store and dispatcher. CLI proposed: `python -m ingestion.cli backfill --start 2025-01-01 --end 2025-02-01 --output data/raw`; `resume --batch-id ...`; `incremental`; `verify --batch-id ...`. These are intended commands, not yet implemented. Azure Function runtime plan/deadline, identity and RBAC require verification; if full update scan exceeds execution deadline, partition via durable continuation before committing, not a partial success.
+The core is independent of Azure imports and the scheduler. Inject the clock, HTTP session, store and dispatcher. The local CLI defaults to `data/raw-all-magnitudes` for backfill, resume, incremental, reconciliation, dispatch and verification. Run `python -m ingestion.cli backfill --start 2025-01-01 --end 2025-02-01` for a bounded month. For legacy verification, pass the original root explicitly with `verify --batch-id ... --output data/raw`. Azure Function runtime, identity and RBAC require separate verification. If an update scan exceeds the deadline, resume through durable state before committing.
 
 ## 7. Test matrix and exit criteria
 | ID | Case | Expected |
@@ -96,7 +96,7 @@ Core code independent of Azure imports and scheduler; dependency-inject clock, H
 | T08 | crash after successful leaf | resume same run; verify and skip completed leaves |
 | T09 | crash after manifest before checkpoint | recover committed batch once |
 | T10 | duplicate run / stale ETag | prevent competing checkpoint advance |
-| T11 | updated old event / magnitude drops below M2.5 | captured via revision stream; Silver can inactivate or update |
+| T11 | old event changes magnitude or type | captured via the revision stream. A smaller, negative or missing magnitude remains eligible by magnitude. |
 | T12 | moved-out, deleted, alias change | reconciliation and lookup; do not infer from absence |
 | T13 | crash after checkpoint before dispatch | recover pending batch; deterministic token |
 | T14 | late update during scan | retain observation; next overlapped run covers boundary |

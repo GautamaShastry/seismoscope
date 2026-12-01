@@ -81,7 +81,7 @@ class PolicyAndConfigTests(unittest.TestCase):
     def test_ingestion_defaults_match_spec(self) -> None:
         config = IngestionConfig()
         self.assertEqual(config.historical_start, datetime(2000, 1, 1, tzinfo=UTC))
-        self.assertEqual(config.historical_min_magnitude, 2.5)
+        self.assertIsNone(config.historical_min_magnitude)
         self.assertEqual((config.split_threshold, config.api_limit), (19_000, 20_000))
         self.assertEqual(config.update_overlap, timedelta(hours=72))
         self.assertEqual(config.occurrence_overlap, timedelta(days=7))
@@ -100,19 +100,18 @@ class PolicyAndConfigTests(unittest.TestCase):
 
 
 class FilterTests(unittest.TestCase):
-    def test_historical_filters_add_magnitude_and_type(self) -> None:
+    def test_historical_filters_include_all_magnitudes_and_only_earthquakes(self) -> None:
         params = historical_filters(START, END, IngestionConfig()).to_params()
-        self.assertEqual(params["minmagnitude"], "2.5")
+        self.assertNotIn("minmagnitude", params)
         self.assertEqual(params["eventtype"], "earthquake")
         self.assertEqual(params["starttime"], "2024-01-01T00:00:00.000")
         self.assertEqual(params["endtime"], "2024-01-31T23:59:59.999")
         self.assertNotIn("updatedafter", params)
 
-    def test_explicit_all_magnitude_filters_keep_event_type_and_bounds(self) -> None:
+    def test_explicit_legacy_floor_only_adds_minimum_magnitude(self) -> None:
         default = historical_filters(START, END, IngestionConfig()).to_params()
-        expected = {key: value for key, value in default.items() if key != "minmagnitude"}
-        candidate = historical_filters(START, END, IngestionConfig(historical_min_magnitude=None)).to_params()
-        self.assertEqual(candidate, expected)
+        legacy = historical_filters(START, END, IngestionConfig(historical_min_magnitude=2.5)).to_params()
+        self.assertEqual(legacy, {**default, "minmagnitude": "2.5"})
 
     def test_revision_filters_have_no_magnitude_or_type(self) -> None:
         updated = datetime(2024, 2, 1, 8, tzinfo=UTC)

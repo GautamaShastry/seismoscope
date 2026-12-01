@@ -1,4 +1,4 @@
-# ADR register — v1.0.0
+# ADR register — v1.1.0
 All entries are accepted for the v1 baseline; user explicitly approved the seven scope decisions and Azure/Databricks. Remaining selections are implementation defaults derived from the preceding design, changeable only through an ADR amendment. Empirical settings marked provisional are not measured results.
 
 | ID | Decision and context | Alternatives rejected/deferred | Consequences |
@@ -20,5 +20,6 @@ All entries are accepted for the v1 baseline; user explicitly approved the seven
 | 015 | Restricted lakehouse + separate public serving account; least privilege | public lakehouse, embedded secrets | explicit export allowlist; identity integration tests |
 | 016 | Revision-aware dual extraction + reconciliation | occurrence-only daily filter | late revisions, filter exits, deletions require explicit resolution |
 | 017 | Versioned release data contract with null unsupported probability | arbitrary chart-generated probabilities | scientific integrity and reproducibility |
+| [019](019-all-magnitude-acquisition.md) | Acquire all USGS earthquake magnitudes in the California study area | M2.5+ acquisition floor | Separate backfill and cutover state, completeness assessment before model use |
 
 Change procedure: create proposed ADR with context, alternatives, compatibility/migration, risks, cost and test impact; approve, then update spec version. Never silently change the frozen scope or empirical gates after opening held-out results.

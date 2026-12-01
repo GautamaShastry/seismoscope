@@ -253,7 +253,7 @@ class ManifestStore:
         except FileNotFoundError:
             pass
         else:
-            return self._verify_for_resume(batch_id, committed, expected_mode, deadline)
+            return self._verify_for_resume(batch_id, committed, expected_mode, deadline, make_filters, stream_filters)
 
         self._check_deadline(deadline)
         progress_key = _progress_key(batch_id)
@@ -265,10 +265,7 @@ class ManifestStore:
         version: str = stored_version
         if "streams" in header:
             layouts = header["streams"]
-            factories = stream_filters or {}
         else:
-            if make_filters is None:
-                raise ManifestError("single-stream extraction requires a filter factory")
             mode = header["mode"]
             layouts = {
                 mode: StreamCoverage(
@@ -276,13 +273,7 @@ class ManifestStore:
                     filter_params=_string_mapping(progress.get("filter_params"), "filter_params"),
                 )
             }
-            factories = {mode: make_filters}
-        if factories.keys() != layouts.keys():
-            raise ManifestError("extraction stream names differ from the saved plan")
-        for name, layout in layouts.items():
-            params = normalized_filter_params(_filters_for(_window(layout["coverage"]), factories[name]))
-            if params != layout["filter_params"]:
-                raise ManifestError("run filters changed since start")
+        factories = _matching_factories(header["mode"], layouts, make_filters, stream_filters)
 
         progress_fields = {key: value for key, value in progress.items() if key != "version"}
         parts = header["partitions"]
@@ -366,6 +357,8 @@ class ManifestStore:
                 self._storage.read(committed_key),
                 expected_mode,
                 deadline,
+                make_filters,
+                stream_filters,
             )
         return manifest
 
@@ -379,9 +372,25 @@ class ManifestStore:
         raw: bytes,
         expected_mode: str | None,
         deadline: float | None,
+        make_filters: FilterFactory | None,
+        stream_filters: Mapping[str, FilterFactory] | None,
     ) -> CommittedManifest:
         self._check_deadline(deadline)
-        manifest = self._verify(batch_id, raw, expected_mode)
+        manifest = self._verify(batch_id, raw, expected_mode, verify_payload=False)
+        mode = manifest["mode"]
+        if "streams" in manifest:
+            layouts = manifest["streams"]
+        else:
+            layouts = {
+                mode: StreamCoverage(
+                    coverage=manifest["coverage"],
+                    filter_params=partition_scope(manifest["partitions"][0]["query_params"]),
+                )
+            }
+        _matching_factories(mode, layouts, make_filters, stream_filters)
+        for record in manifest["partitions"]:
+            self._check_deadline(deadline)
+            self.read_partition(record)
         self._check_deadline(deadline)
         return manifest
 
@@ -552,6 +561,27 @@ def _filters_for(window: TimeWindow, make_filters: FilterFactory) -> QueryFilter
     if filters.starttime != window.start or filters.endtime != window.api_end_inclusive:
         raise ManifestError("filter factory must preserve occurrence bounds")
     return filters
+
+
+def _matching_factories(
+    mode: str,
+    layouts: Mapping[str, StreamCoverage],
+    make_filters: FilterFactory | None,
+    stream_filters: Mapping[str, FilterFactory] | None,
+) -> Mapping[str, FilterFactory]:
+    if mode == "incremental":
+        factories = stream_filters or {}
+    elif make_filters is not None:
+        factories = {mode: make_filters}
+    else:
+        raise ManifestError("single-stream extraction requires a filter factory")
+    if factories.keys() != layouts.keys():
+        raise ManifestError("extraction stream names differ from the saved plan")
+    for name, layout in layouts.items():
+        params = normalized_filter_params(_filters_for(_window(layout["coverage"]), factories[name]))
+        if params != layout["filter_params"]:
+            raise ManifestError("run filters changed since start")
+    return factories
 
 
 def _checked_filters(

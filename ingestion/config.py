@@ -130,7 +130,7 @@ class IngestionConfig:
     base_url: str = USGS_FDSN_EVENT_BASE_URL
     historical_start: datetime = datetime(2000, 1, 1, tzinfo=UTC)
     area: StudyArea = field(default_factory=StudyArea)
-    historical_min_magnitude: float | None = 2.5
+    historical_min_magnitude: float | None = None
     event_type: str = "earthquake"
     split_threshold: int = 19_000
     api_limit: int = 20_000
