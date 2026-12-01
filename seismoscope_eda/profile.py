@@ -101,7 +101,7 @@ class Report:
     catalog_semantics: str = "retrospective_available_revised_catalog"
 
 
-def _inputs(storage: Storage, batch_ids: Iterable[str]) -> tuple[ManifestInput, ...]:
+def development_inputs(storage: Storage, batch_ids: Iterable[str]) -> tuple[ManifestInput, ...]:
     """Validate every requested manifest's scope before opening any raw object."""
     store = ManifestStore(storage)
     selected = sorted(set(batch_ids))
@@ -142,7 +142,7 @@ def _inputs(storage: Storage, batch_ids: Iterable[str]) -> tuple[ManifestInput, 
 
 
 def build_report(storage: Storage, batch_ids: Iterable[str], geography: Geography) -> Report:
-    inputs = _inputs(storage, batch_ids)
+    inputs = development_inputs(storage, batch_ids)
     coverage = combine_coverage(
         Span(datetime.fromisoformat(item.start_inclusive), datetime.fromisoformat(item.end_exclusive))
         for item in inputs
@@ -154,13 +154,10 @@ def build_report(storage: Storage, batch_ids: Iterable[str], geography: Geograph
             datetime.fromisoformat(item.start_inclusive), datetime.fromisoformat(item.end_exclusive)
         )
         for observation in snapshot.observations:
-            props = json.loads(observation.raw_feature).get("properties")
-            occurred_ms = props.get("time") if isinstance(props, dict) else None
-            if type(occurred_ms) is int and not bounds.contains_ms(occurred_ms):
-                raise EdaError("raw event occurs outside its verified development manifest bounds")
+            check_observation_bounds(observation, bounds)
         observations.extend(snapshot.observations)
     projected = project_silver(observations)
-    events = tuple(_active_event(row) for row in projected.current if row.event.is_active)
+    events = tuple(active_event(row) for row in projected.current if row.event.is_active)
     if any(not any(span.start <= event.occurred_at < span.end for span in coverage) for event in events):
         raise EdaError("active event occurs outside the verified development acquisition")
     date_end = (coverage[-1].end - timedelta(microseconds=1)).date()
@@ -191,7 +188,7 @@ def build_report(storage: Storage, batch_ids: Iterable[str], geography: Geograph
             "completeness_magnitude": None,
         },
         _months(coverage, events),
-        dict(sorted(Counter(_magnitude_bin(row.magnitude) for row in events).items())),
+        dict(sorted(Counter(magnitude_bin(row.magnitude) for row in events).items())),
         dict(sorted(Counter(row.mag_type or "missing" for row in events).items())),
         dict(sorted(Counter(_county(row, geography) for row in events).items())),
         geography.boundary_version,
@@ -200,7 +197,14 @@ def build_report(storage: Storage, batch_ids: Iterable[str], geography: Geograph
     )
 
 
-def _active_event(row: Revision) -> SilverEvent:
+def check_observation_bounds(observation: Observation, bounds: TimeWindow) -> None:
+    props = json.loads(observation.raw_feature).get("properties")
+    occurred_ms = props.get("time") if isinstance(props, dict) else None
+    if type(occurred_ms) is int and not bounds.contains_ms(occurred_ms):
+        raise EdaError("raw event occurs outside its verified development manifest bounds")
+
+
+def active_event(row: Revision) -> SilverEvent:
     event = row.event
     occurred, updated = event.occurred_at, row.source_updated_at
     lat, lon, depth = event.latitude, event.longitude, event.depth_km
@@ -244,7 +248,7 @@ def _months(coverage: tuple[Span, ...], events: tuple[SilverEvent, ...]) -> tupl
     )
 
 
-def _magnitude_bin(value: float | None) -> str:
+def magnitude_bin(value: float | None) -> str:
     if value is None:
         return "missing"
     bins = ((0, "<0"), (1, "[0,1)"), (2, "[1,2)"), (2.5, "[2,2.5)"), (3, "[2.5,3)"), (4, "[3,4)"), (5, "[4,5)"))

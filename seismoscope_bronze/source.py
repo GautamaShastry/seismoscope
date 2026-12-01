@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
 from ingestion.clients.usgs import MalformedResponseError, is_event_id, parse_event_feature, sha256_hex
-from ingestion.manifests import ManifestError, ManifestStore
+from ingestion.manifests import ManifestError, ManifestStore, PartitionRecord
 from ingestion.reconcile import ReconciliationError, verify_detail
 from ingestion.storage.base import Storage, StorageError
 
@@ -87,11 +87,7 @@ def _standard(storage: Storage, uri: str, raw: bytes, batch: str) -> Snapshot:
     rows: list[Observation] = []
     files = []
     for part in manifest["partitions"]:
-        body = store.read_partition(part)
-        if part["http_status"] == 200:
-            rows.extend(
-                _observations(body, batch, part["partition_id"], part["path"], part["sha256"], part["retrieved_at"])
-            )
+        rows.extend(iter_partition_observations(store, batch, part))
         files.append(_file_evidence(part))
     coverage: dict[str, object] = {
         "window": manifest["coverage"],
@@ -101,6 +97,13 @@ def _standard(storage: Storage, uri: str, raw: bytes, batch: str) -> Snapshot:
     return _snapshot(
         rows, files, batch, uri, raw, manifest["mode"], manifest["committed_at"], coverage, manifest["raw_record_count"]
     )
+
+
+def iter_partition_observations(store: ManifestStore, batch: str, part: PartitionRecord) -> Iterator[Observation]:
+    """Verify a leaf from validated manifest metadata and yield its exact Bronze rows."""
+    body = store.read_partition(part)
+    if part["http_status"] == 200:
+        yield from _observations(body, batch, part["partition_id"], part["path"], part["sha256"], part["retrieved_at"])
 
 
 def _reconciliation(storage: Storage, uri: str, raw: bytes, anchor: str, run: str) -> Snapshot:
