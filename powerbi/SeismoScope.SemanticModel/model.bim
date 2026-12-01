@@ -1,0 +1,528 @@
+{
+  "name": "SeismoScope",
+  "compatibilityLevel": 1600,
+  "model": {
+    "culture": "en-US",
+    "sourceQueryCulture": "en-US",
+    "defaultPowerBIDataSourceVersion": "powerBI_V3",
+    "tables": [
+      {
+        "name": "Earthquakes",
+        "columns": [
+          {
+            "name": "Event ID",
+            "dataType": "string",
+            "sourceColumn": "Event ID",
+            "summarizeBy": "none",
+            "isKey": true
+          },
+          {
+            "name": "Occurrence Date",
+            "dataType": "dateTime",
+            "sourceColumn": "Occurrence Date",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd"
+          },
+          {
+            "name": "Revision Date",
+            "dataType": "dateTime",
+            "sourceColumn": "Revision Date",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd"
+          },
+          {
+            "name": "Occurrence UTC",
+            "dataType": "dateTime",
+            "sourceColumn": "Occurrence UTC",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd HH:mm"
+          },
+          {
+            "name": "Revision UTC",
+            "dataType": "dateTime",
+            "sourceColumn": "Revision UTC",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd HH:mm"
+          },
+          {
+            "name": "Magnitude",
+            "dataType": "double",
+            "sourceColumn": "Magnitude",
+            "summarizeBy": "none",
+            "formatString": "0.0"
+          },
+          {
+            "name": "Magnitude Type",
+            "dataType": "string",
+            "sourceColumn": "Magnitude Type",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Magnitude Band",
+            "dataType": "string",
+            "sourceColumn": "Magnitude Band",
+            "summarizeBy": "none",
+            "sortByColumn": "Magnitude Band Order"
+          },
+          {
+            "name": "Magnitude Band Order",
+            "dataType": "int64",
+            "sourceColumn": "Magnitude Band Order",
+            "summarizeBy": "none",
+            "isHidden": true
+          },
+          {
+            "name": "Depth Km",
+            "dataType": "double",
+            "sourceColumn": "Depth Km",
+            "summarizeBy": "none",
+            "formatString": "0.0"
+          },
+          {
+            "name": "Latitude",
+            "dataType": "double",
+            "sourceColumn": "Latitude",
+            "summarizeBy": "none",
+            "dataCategory": "Latitude"
+          },
+          {
+            "name": "Longitude",
+            "dataType": "double",
+            "sourceColumn": "Longitude",
+            "summarizeBy": "none",
+            "dataCategory": "Longitude"
+          },
+          {
+            "name": "Region Key",
+            "dataType": "string",
+            "sourceColumn": "Region Key",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Cell ID",
+            "dataType": "string",
+            "sourceColumn": "Cell ID",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Release ID",
+            "dataType": "string",
+            "sourceColumn": "Release ID",
+            "summarizeBy": "none"
+          }
+        ],
+        "partitions": [
+          {
+            "name": "Earthquakes",
+            "mode": "import",
+            "source": {
+              "type": "m",
+              "expression": "ReadGoldCsv(\"earthquakes.csv\", {{\"Event ID\", type text}, {\"Occurrence Date\", type date}, {\"Revision Date\", type date}, {\"Occurrence UTC\", type datetime}, {\"Revision UTC\", type datetime}, {\"Magnitude\", type number}, {\"Magnitude Type\", type text}, {\"Magnitude Band\", type text}, {\"Magnitude Band Order\", Int64.Type}, {\"Depth Km\", type number}, {\"Latitude\", type number}, {\"Longitude\", type number}, {\"Region Key\", type text}, {\"Cell ID\", type text}, {\"Release ID\", type text}})"
+            }
+          }
+        ],
+        "measures": [
+          {
+            "name": "Earthquake Count",
+            "expression": "COUNTROWS('Earthquakes')",
+            "formatString": "#,0"
+          },
+          {
+            "name": "Known Magnitude Count",
+            "expression": "COUNT('Earthquakes'[Magnitude])",
+            "formatString": "#,0"
+          },
+          {
+            "name": "Missing Magnitude Count",
+            "expression": "[Earthquake Count] - [Known Magnitude Count]",
+            "formatString": "#,0"
+          },
+          {
+            "name": "M4+ Count",
+            "expression": "CALCULATE([Earthquake Count], KEEPFILTERS('Earthquakes'[Magnitude] >= 4))",
+            "formatString": "#,0"
+          },
+          {
+            "name": "Average Magnitude",
+            "expression": "AVERAGE('Earthquakes'[Magnitude])",
+            "formatString": "0.00"
+          },
+          {
+            "name": "Average Depth Km",
+            "expression": "AVERAGE('Earthquakes'[Depth Km])",
+            "formatString": "0.0"
+          }
+        ]
+      },
+      {
+        "name": "Calendar",
+        "columns": [
+          {
+            "name": "Date",
+            "dataType": "dateTime",
+            "sourceColumn": "Date",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd",
+            "isKey": true
+          },
+          {
+            "name": "Month Start",
+            "dataType": "dateTime",
+            "sourceColumn": "Month Start",
+            "summarizeBy": "none",
+            "formatString": "MMM yyyy"
+          },
+          {
+            "name": "Year",
+            "dataType": "int64",
+            "sourceColumn": "Year",
+            "summarizeBy": "none"
+          }
+        ],
+        "partitions": [
+          {
+            "name": "Calendar",
+            "mode": "import",
+            "source": {
+              "type": "m",
+              "expression": "ReadGoldCsv(\"calendar.csv\", {{\"Date\", type date}, {\"Month Start\", type date}, {\"Year\", Int64.Type}})"
+            }
+          }
+        ]
+      },
+      {
+        "name": "Revision Calendar",
+        "columns": [
+          {
+            "name": "Date",
+            "dataType": "dateTime",
+            "sourceColumn": "Date",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd",
+            "isKey": true
+          },
+          {
+            "name": "Month Start",
+            "dataType": "dateTime",
+            "sourceColumn": "Month Start",
+            "summarizeBy": "none",
+            "formatString": "MMM yyyy"
+          },
+          {
+            "name": "Year",
+            "dataType": "int64",
+            "sourceColumn": "Year",
+            "summarizeBy": "none"
+          }
+        ],
+        "partitions": [
+          {
+            "name": "Revision Calendar",
+            "mode": "import",
+            "source": {
+              "type": "m",
+              "expression": "ReadGoldCsv(\"revision_calendar.csv\", {{\"Date\", type date}, {\"Month Start\", type date}, {\"Year\", Int64.Type}})"
+            }
+          }
+        ]
+      },
+      {
+        "name": "Regions",
+        "columns": [
+          {
+            "name": "Region Key",
+            "dataType": "string",
+            "sourceColumn": "Region Key",
+            "summarizeBy": "none",
+            "isKey": true
+          },
+          {
+            "name": "Region",
+            "dataType": "string",
+            "sourceColumn": "Region",
+            "summarizeBy": "none"
+          }
+        ],
+        "partitions": [
+          {
+            "name": "Regions",
+            "mode": "import",
+            "source": {
+              "type": "m",
+              "expression": "ReadGoldCsv(\"regions.csv\", {{\"Region Key\", type text}, {\"Region\", type text}})"
+            }
+          }
+        ]
+      },
+      {
+        "name": "Cells",
+        "columns": [
+          {
+            "name": "Cell ID",
+            "dataType": "string",
+            "sourceColumn": "Cell ID",
+            "summarizeBy": "none",
+            "isKey": true
+          },
+          {
+            "name": "Resolution",
+            "dataType": "int64",
+            "sourceColumn": "Resolution",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Clipped Area Km2",
+            "dataType": "double",
+            "sourceColumn": "Clipped Area Km2",
+            "summarizeBy": "none"
+          }
+        ],
+        "partitions": [
+          {
+            "name": "Cells",
+            "mode": "import",
+            "source": {
+              "type": "m",
+              "expression": "ReadGoldCsv(\"cells.csv\", {{\"Cell ID\", type text}, {\"Resolution\", Int64.Type}, {\"Clipped Area Km2\", type number}})"
+            }
+          }
+        ]
+      },
+      {
+        "name": "Release",
+        "columns": [
+          {
+            "name": "Release ID",
+            "dataType": "string",
+            "sourceColumn": "Release ID",
+            "summarizeBy": "none",
+            "isKey": true
+          },
+          {
+            "name": "Batch ID",
+            "dataType": "string",
+            "sourceColumn": "Batch ID",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Coverage Start UTC",
+            "dataType": "dateTime",
+            "sourceColumn": "Coverage Start UTC",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd HH:mm"
+          },
+          {
+            "name": "Coverage End UTC",
+            "dataType": "dateTime",
+            "sourceColumn": "Coverage End UTC",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd HH:mm"
+          },
+          {
+            "name": "Snapshot Committed UTC",
+            "dataType": "dateTime",
+            "sourceColumn": "Snapshot Committed UTC",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd HH:mm"
+          },
+          {
+            "name": "Refresh UTC",
+            "dataType": "dateTime",
+            "sourceColumn": "Refresh UTC",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd HH:mm"
+          }
+        ],
+        "partitions": [
+          {
+            "name": "Release",
+            "mode": "import",
+            "source": {
+              "type": "m",
+              "expression": "Table.AddColumn(ReadGoldCsv(\"release.csv\", {{\"Release ID\", type text}, {\"Batch ID\", type text}, {\"Coverage Start UTC\", type datetime}, {\"Coverage End UTC\", type datetime}, {\"Snapshot Committed UTC\", type datetime}}), \"Refresh UTC\", each DateTimeZone.RemoveZone(DateTimeZone.FixedUtcNow()), type datetime)"
+            }
+          }
+        ]
+      },
+      {
+        "name": "Forecasts",
+        "columns": [
+          {
+            "name": "Release ID",
+            "dataType": "string",
+            "sourceColumn": "Release ID",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Region Type",
+            "dataType": "string",
+            "sourceColumn": "Region Type",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Region Key",
+            "dataType": "string",
+            "sourceColumn": "Region Key",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Horizon Days",
+            "dataType": "int64",
+            "sourceColumn": "Horizon Days",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Magnitude Threshold",
+            "dataType": "double",
+            "sourceColumn": "Magnitude Threshold",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Issue UTC",
+            "dataType": "dateTime",
+            "sourceColumn": "Issue UTC",
+            "summarizeBy": "none",
+            "formatString": "yyyy-MM-dd HH:mm"
+          },
+          {
+            "name": "Model Version",
+            "dataType": "string",
+            "sourceColumn": "Model Version",
+            "summarizeBy": "none"
+          },
+          {
+            "name": "Probability",
+            "dataType": "double",
+            "sourceColumn": "Probability",
+            "summarizeBy": "none",
+            "isHidden": true
+          },
+          {
+            "name": "Validation Status",
+            "dataType": "string",
+            "sourceColumn": "Validation Status",
+            "summarizeBy": "none"
+          }
+        ],
+        "partitions": [
+          {
+            "name": "Forecasts",
+            "mode": "import",
+            "source": {
+              "type": "m",
+              "expression": "#table(type table [#\"Release ID\"=nullable text, #\"Region Type\"=nullable text, #\"Region Key\"=nullable text, #\"Horizon Days\"=nullable number, #\"Magnitude Threshold\"=nullable number, #\"Issue UTC\"=nullable datetime, #\"Model Version\"=nullable text, #\"Probability\"=nullable number, #\"Validation Status\"=nullable text], {})"
+            }
+          }
+        ],
+        "measures": [
+          {
+            "name": "Forecast Probability",
+            "expression": [
+              "VAR ReleaseId = SELECTEDVALUE('Release'[Release ID])",
+              "VAR ProbabilityValue = SELECTEDVALUE('Forecasts'[Probability])",
+              "VAR IsSingleForecast =",
+              "    COUNTROWS('Forecasts') = 1",
+              "        && NOT ISBLANK(ReleaseId)",
+              "        && SELECTEDVALUE('Forecasts'[Release ID]) = ReleaseId",
+              "        && NOT ISBLANK(SELECTEDVALUE('Forecasts'[Region Type]))",
+              "        && NOT ISBLANK(SELECTEDVALUE('Forecasts'[Region Key]))",
+              "        && NOT ISBLANK(SELECTEDVALUE('Forecasts'[Horizon Days]))",
+              "        && NOT ISBLANK(SELECTEDVALUE('Forecasts'[Magnitude Threshold]))",
+              "        && NOT ISBLANK(SELECTEDVALUE('Forecasts'[Issue UTC]))",
+              "        && NOT ISBLANK(SELECTEDVALUE('Forecasts'[Model Version]))",
+              "        && SELECTEDVALUE('Forecasts'[Validation Status]) = \"validated\"",
+              "        && NOT ISBLANK(ProbabilityValue)",
+              "        && ProbabilityValue >= 0 && ProbabilityValue <= 1",
+              "RETURN IF(IsSingleForecast, ProbabilityValue, BLANK())"
+            ],
+            "formatString": "0.00%"
+          },
+          {
+            "name": "Forecast Status",
+            "expression": "IF(ISBLANK([Forecast Probability]), \"Pending validated forecasts\", \"Validated forecast\")",
+            "formatString": ""
+          }
+        ]
+      }
+    ],
+    "relationships": [
+      {
+        "name": "OccurrenceDate",
+        "fromTable": "Earthquakes",
+        "fromColumn": "Occurrence Date",
+        "fromCardinality": "many",
+        "toTable": "Calendar",
+        "toColumn": "Date",
+        "toCardinality": "one",
+        "crossFilteringBehavior": "oneDirection"
+      },
+      {
+        "name": "RevisionDate",
+        "fromTable": "Earthquakes",
+        "fromColumn": "Revision Date",
+        "fromCardinality": "many",
+        "toTable": "Revision Calendar",
+        "toColumn": "Date",
+        "toCardinality": "one",
+        "crossFilteringBehavior": "oneDirection"
+      },
+      {
+        "name": "EventRegion",
+        "fromTable": "Earthquakes",
+        "fromColumn": "Region Key",
+        "fromCardinality": "many",
+        "toTable": "Regions",
+        "toColumn": "Region Key",
+        "toCardinality": "one",
+        "crossFilteringBehavior": "oneDirection"
+      },
+      {
+        "name": "EventCell",
+        "fromTable": "Earthquakes",
+        "fromColumn": "Cell ID",
+        "fromCardinality": "many",
+        "toTable": "Cells",
+        "toColumn": "Cell ID",
+        "toCardinality": "one",
+        "crossFilteringBehavior": "oneDirection"
+      },
+      {
+        "name": "EventRelease",
+        "fromTable": "Earthquakes",
+        "fromColumn": "Release ID",
+        "fromCardinality": "many",
+        "toTable": "Release",
+        "toColumn": "Release ID",
+        "toCardinality": "one",
+        "crossFilteringBehavior": "oneDirection"
+      }
+    ],
+    "expressions": [
+      {
+        "name": "LocalDataRoot",
+        "kind": "m",
+        "expression": "\"C:\\SeismoScope\\Gold\" meta [IsParameterQuery=true, Type=\"Text\", IsParameterQueryRequired=true]"
+      },
+      {
+        "name": "ReadGoldCsv",
+        "kind": "m",
+        "expression": [
+          "(name as text, columns as list) as table =>",
+          "let",
+          "    Raw = Csv.Document(File.Contents(LocalDataRoot & \"\\\" & name), [Delimiter=\",\", Encoding=65001, QuoteStyle=QuoteStyle.Csv]),",
+          "    Promoted = Table.PromoteHeaders(Raw, [PromoteAllScalars=true]),",
+          "    Nulls = Table.ReplaceValue(Promoted, \"\", null, Replacer.ReplaceValue, Table.ColumnNames(Promoted)),",
+          "    Typed = Table.TransformColumnTypes(Nulls, columns, \"en-US\")",
+          "in",
+          "    Typed"
+        ]
+      }
+    ],
+    "annotations": [
+      {
+        "name": "PBI_QueryOrder",
+        "value": "[\"LocalDataRoot\", \"ReadGoldCsv\", \"Earthquakes\", \"Calendar\", \"Revision Calendar\", \"Regions\", \"Cells\", \"Release\", \"Forecasts\"]"
+      }
+    ]
+  }
+}
