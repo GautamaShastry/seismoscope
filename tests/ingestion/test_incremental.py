@@ -244,6 +244,27 @@ class IncrementalTests(unittest.TestCase):
             self.coordinator(source).run(code_version="fixture", backfill_batch_id=self.backfill)
         self.assertEqual(source.query_calls, [])
 
+    def test_all_magnitude_cutover_requires_an_exact_match_and_keeps_small_events(self) -> None:
+        config = replace(self.config, historical_min_magnitude=None)
+        source = RevisionCatalog([event("small", ms(2024, 1, 11), ms(2024, 1, 11), -0.3)])
+        client = USGSClient(source, config=config, utcnow=lambda: C)
+        coordinator = IncrementalCoordinator(self.store, client, config, clock=lambda: C)
+
+        with self.assertRaisesRegex(IncrementalError, "backfill filters do not match"):
+            coordinator.run(code_version="all-magnitude", backfill_batch_id=self.backfill)
+        self.assertEqual(source.query_calls, [])
+        self.assertFalse((self.output / CHECKPOINT_KEY).exists())
+
+        batch = start_backfill(self.runs, config, started_at=T0, start=None, end=None, code_version="all-magnitude")
+        baseline = extract_backfill(self.runs, client, config, batch, deadline=float("inf"))
+        self.assertNotIn("minmagnitude", baseline["partitions"][0]["query_params"])
+        self.assertEqual(self.runs.verify(batch), baseline)
+        result = coordinator.run(code_version="all-magnitude", backfill_batch_id=batch)
+        self.assertEqual(self.runs.verify(result["batch_id"]), result)
+        self.assertNotIn("minmagnitude", result["streams"]["occurrence"]["filter_params"])
+        self.assertEqual(self.observations(result, "occurrence")["small"]["mag"], -0.3)
+        self.assertEqual(self.checkpoint()["last_batch_id"], result["batch_id"])
+
     def test_requires_a_verified_full_backfill_for_cutover(self) -> None:
         sample = start_backfill(
             self.runs,

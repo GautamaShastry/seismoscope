@@ -108,6 +108,12 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(params["endtime"], "2024-01-31T23:59:59.999")
         self.assertNotIn("updatedafter", params)
 
+    def test_explicit_all_magnitude_filters_keep_event_type_and_bounds(self) -> None:
+        default = historical_filters(START, END, IngestionConfig()).to_params()
+        expected = {key: value for key, value in default.items() if key != "minmagnitude"}
+        candidate = historical_filters(START, END, IngestionConfig(historical_min_magnitude=None)).to_params()
+        self.assertEqual(candidate, expected)
+
     def test_revision_filters_have_no_magnitude_or_type(self) -> None:
         updated = datetime(2024, 2, 1, 8, tzinfo=UTC)
         params = revision_filters(START, END, updated, IngestionConfig(), include_deleted="true").to_params()
