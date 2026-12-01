@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import IO, Literal
 
 from ingestion.clients.usgs import sha256_hex
 from ingestion.manifests import ManifestStore
@@ -27,8 +29,14 @@ def _timestamp(value: object) -> str:
     return value.isoformat()
 
 
+def _open_shard(path: Path, mode: Literal["rt", "wt"]) -> IO[str]:
+    if path.suffix == ".gz":
+        return gzip.open(path, mode, compresslevel=1, encoding="utf-8", newline="\n")
+    return path.open(mode, encoding="utf-8", newline="\n")
+
+
 def _read_shard(path: Path) -> Iterator[Observation]:
-    with path.open(encoding="utf-8") as source:
+    with _open_shard(path, "rt") as source:
         for line in source:
             fields = json.loads(line)
             updated = datetime.fromisoformat(fields[7]) if fields[7] is not None else None
@@ -47,13 +55,16 @@ def _read_shard(path: Path) -> Iterator[Observation]:
             )
 
 
-def project_development(storage: Storage, inputs: Iterable[ManifestInput], work_dir: Path) -> Iterator[Projection]:
+def project_development(
+    storage: Storage, inputs: Iterable[ManifestInput], work_dir: Path, *, compress_scratch: bool = False
+) -> Iterator[Projection]:
     """Reuse Silver within stable source-ID shards. Occurrence backfills have no alias decisions."""
     store = ManifestStore(storage)
     with TemporaryDirectory(dir=work_dir, prefix="eda-") as temporary:
-        paths = [Path(temporary) / f"{index:02d}.jsonl" for index in range(_SHARDS)]
+        suffix = ".jsonl.gz" if compress_scratch else ".jsonl"
+        paths = [Path(temporary) / f"{index:02d}{suffix}" for index in range(_SHARDS)]
         with ExitStack() as stack:
-            writers = [stack.enter_context(path.open("w", encoding="utf-8", newline="\n")) for path in paths]
+            writers = [stack.enter_context(_open_shard(path, "wt")) for path in paths]
             for item in inputs:
                 raw = storage.read(item.uri)
                 if sha256_hex(raw) != item.sha256:
