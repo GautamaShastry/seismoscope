@@ -486,7 +486,7 @@ class ManifestStore:
         for record in parts:
             window = _partition_window(record, batch_id, mode, scope)
             if scope is None:
-                scope = _scope(record["query_params"])
+                scope = partition_scope(record["query_params"])
             windows.append((window, record))
         cursor = requested.start_ms
         for window, record in sorted(windows, key=lambda pair: pair[0]):
@@ -567,7 +567,8 @@ def _checked_filters(
     return filters
 
 
-def _scope(query_params: Mapping[str, str]) -> dict[str, str]:
+def partition_scope(query_params: Mapping[str, str]) -> dict[str, str]:
+    """Return source filters without occurrence bounds and transport controls."""
     return {key: value for key, value in query_params.items() if key not in _QUERY_CONTROLS}
 
 
@@ -661,13 +662,13 @@ def _incremental_layout(
         if name == "occurrence":
             if window.start > occurrence_watermark:
                 raise ManifestError("occurrence stream omits part of its watermark interval")
-            if not {"minmagnitude", "eventtype"} <= scope.keys() or {"updatedafter", "includedeleted"} & scope.keys():
+            if "eventtype" not in scope or {"updatedafter", "includedeleted"} & scope.keys():
                 raise ManifestError("invalid occurrence stream filters")
         else:
             expected = "only" if name == "deletions" else ("true" if deletion == "inclusive" else None)
             if window != requested or scope.get("includedeleted") != expected:
                 raise ManifestError("revision stream does not match occurrence bounds or deletion policy")
-            if {"minmagnitude", "eventtype"} & scope.keys() or "updatedafter" not in scope:
+            if {"minmagnitude", "maxmagnitude", "eventtype"} & scope.keys() or "updatedafter" not in scope:
                 raise ManifestError("revision stream must use updatedafter without magnitude or type filters")
             if _parse_time(scope["updatedafter"] + "Z") > revision_watermark:
                 raise ManifestError("revision query starts after the saved watermark")
@@ -704,7 +705,7 @@ def _partition_window(
 ) -> TimeWindow:
     window = _window(record.get("coverage"))
     params = _string_mapping(record.get("query_params"), "query_params")
-    actual_scope = _scope(params)
+    actual_scope = partition_scope(params)
     expected_id = leaf_id(mode, window, actual_scope)
     if scope is not None and actual_scope != scope:
         raise ManifestError("stored partition filters differ from the run filters")

@@ -23,7 +23,7 @@ from ingestion.clients.usgs import (
 )
 from ingestion.config import IngestionConfig, historical_filters, require_utc
 from ingestion.incremental import CHECKPOINT_KEY, CoordinatedStorage
-from ingestion.manifests import CommittedManifest, Coverage, ManifestStore
+from ingestion.manifests import CommittedManifest, Coverage, ManifestStore, partition_scope
 from ingestion.partitioning import Partitioner, TimeWindow, month_windows, normalized_filter_params
 from ingestion.storage.base import ObjectExistsError, Storage
 
@@ -221,11 +221,9 @@ class CatalogReconciler:
             manifest = self._runs.read_metadata(head)
             result.append(manifest)
             if manifest["mode"] == "backfill":
-                params = manifest["partitions"][0]["query_params"]
                 if (
                     _time(manifest["coverage"]["start_inclusive"]) != self._config.historical_start
-                    or any(params.get(key) != value for key, value in scope.items())
-                    or {"updatedafter", "includedeleted"} & params.keys()
+                    or partition_scope(manifest["partitions"][0]["query_params"]) != scope
                 ):
                     raise ReconciliationError("baseline backfill does not match the configured historical scope")
                 return result
@@ -587,10 +585,16 @@ class CatalogReconciler:
         if not (area.min_longitude <= lon <= area.max_longitude and area.min_latitude <= lat <= area.max_latitude):
             return "moved_out", "preferred coordinates are outside the study bounds"
         mag, typ, observed = props.get("mag"), props.get("type"), props.get("time")
-        if not _number(mag) or not isinstance(typ, str) or type(observed) is not int:
-            return "unresolved", "lookup is missing occurrence, magnitude, or event type"
-        if mag < self._config.historical_min_magnitude or typ != self._config.event_type:
-            return "scope_changed", "preferred magnitude or type is outside the acquisition filters"
+        if not isinstance(typ, str) or type(observed) is not int:
+            return "unresolved", "lookup is missing occurrence or event type"
+        min_magnitude = self._config.historical_min_magnitude
+        if min_magnitude is not None:
+            if not _number(mag):
+                return "unresolved", "lookup is missing a magnitude required by the acquisition filter"
+            if mag < min_magnitude:
+                return "scope_changed", "preferred magnitude is outside the acquisition filter"
+        if typ != self._config.event_type:
+            return "scope_changed", "preferred event type is outside the acquisition filter"
         if not any(w.contains_ms(observed) for w in windows):
             return "scope_changed", "preferred occurrence moved outside the comparison window"
         return None, ""

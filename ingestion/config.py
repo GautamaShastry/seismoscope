@@ -130,7 +130,7 @@ class IngestionConfig:
     base_url: str = USGS_FDSN_EVENT_BASE_URL
     historical_start: datetime = datetime(2000, 1, 1, tzinfo=UTC)
     area: StudyArea = field(default_factory=StudyArea)
-    historical_min_magnitude: float = 2.5
+    historical_min_magnitude: float | None = 2.5
     event_type: str = "earthquake"
     split_threshold: int = 19_000
     api_limit: int = 20_000
@@ -142,7 +142,8 @@ class IngestionConfig:
         if not self.base_url.startswith("https://") or not self.base_url.endswith("/"):
             raise ConfigError("base_url must be an https URL ending with '/'")
         require_utc(self.historical_start, "historical_start")
-        _require_finite(self.historical_min_magnitude, "historical_min_magnitude")
+        if self.historical_min_magnitude is not None:
+            _require_finite(self.historical_min_magnitude, "historical_min_magnitude")
         if not self.event_type.strip():
             raise ConfigError("event_type must be non-empty")
         for name in ("split_threshold", "api_limit"):
@@ -202,7 +203,7 @@ class QueryFilters:
 
 
 def historical_filters(starttime: datetime, endtime: datetime, config: IngestionConfig) -> QueryFilters:
-    """Backfill / new-occurrence filters: study area, M>=threshold, earthquakes."""
+    """Backfill and new-arrival filters with an optional minimum magnitude."""
     return QueryFilters(
         starttime=starttime,
         endtime=endtime,

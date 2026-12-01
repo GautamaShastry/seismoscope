@@ -7,6 +7,7 @@ import io
 import json
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -153,6 +154,34 @@ class ReconciliationTests(unittest.TestCase):
         self.assertTrue(all(set(p) <= {"eventid", "format", "includedeleted"} for p in source.detail_calls))
         self.assertFalse((self.root / "control/checkpoint.json").exists())
         self.assertEqual(report["unresolved_count"], 3)
+
+    def test_all_magnitude_reconciliation_rejects_a_filtered_baseline(self) -> None:
+        anchor = self.baseline([])
+        self.config = replace(self.config, historical_min_magnitude=None)
+        source = DetailCatalog([])
+        with self.assertRaisesRegex(ReconciliationError, "baseline backfill does not match"):
+            self.reconciler(source).run(baseline_batch_id=anchor, code_version="fixture")
+        self.assertEqual(source.query_calls, [])
+
+    def test_exact_lookup_keeps_small_and_missing_magnitudes_in_scope(self) -> None:
+        self.config = replace(self.config, historical_min_magnitude=None)
+        anchor = self.baseline([feature("small"), feature("missing-magnitude")])
+        small = feature("small")
+        small["properties"]["mag"] = -0.5
+        missing = feature("missing-magnitude")
+        missing["properties"]["mag"] = None
+        source = DetailCatalog(
+            [],
+            {
+                ("small", False): (200, detail(small)),
+                ("missing-magnitude", False): (200, detail(missing)),
+            },
+        )
+        report = self.reconciler(source).run(baseline_batch_id=anchor, code_version="fixture")
+        self.assertEqual(len(report["discrepancies"]), 2)
+        for issue in report["discrepancies"]:
+            self.assertEqual(issue["classification"], "unresolved")
+            self.assertEqual(issue["reason"], "exact lookup found an in-scope event absent from scan")
 
     def test_weekly_replay_and_historical_rotation_track_coverage(self) -> None:
         anchor = self.baseline([feature("historical", month=1)])

@@ -13,7 +13,7 @@ from functools import partial
 from typing import Protocol, TypedDict, cast
 
 from ingestion.config import IngestionConfig, historical_filters, require_utc, revision_filters
-from ingestion.manifests import CommittedManifest, DeletionCoverage, IncrementalInputs, ManifestStore
+from ingestion.manifests import CommittedManifest, DeletionCoverage, IncrementalInputs, ManifestStore, partition_scope
 from ingestion.partitioning import EventClient, FilterFactory, Partitioner, TimeWindow, normalized_filter_params
 from ingestion.storage.base import Storage, VersionConflictError
 
@@ -191,11 +191,7 @@ class IncrementalCoordinator:
         if manifest["mode"] != "backfill" or start != self._config.historical_start or end != t0:
             raise IncrementalError("cutover requires a full-history backfill with C0 equal to T0")
         scope = normalized_filter_params(historical_filters(start, end, self._config))
-        params = manifest["partitions"][0]["query_params"]
-        if (
-            any(params.get(key) != value for key, value in scope.items())
-            or {"updatedafter", "includedeleted"} & params.keys()
-        ):
+        if partition_scope(manifest["partitions"][0]["query_params"]) != scope:
             raise IncrementalError("backfill filters do not match the historical configuration")
         if not bound:
             self._storage.put_once(_CUTOVER_KEY, json.dumps({"backfill_batch_id": batch_id}).encode())
